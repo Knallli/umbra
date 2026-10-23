@@ -42,6 +42,3 @@ example
 /ios
 /android
 
-# CocoaPods via Bundler
-vendor/
-.bundle/

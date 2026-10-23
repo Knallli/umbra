@@ -3,8 +3,8 @@
   "enableAllProjectMcpServers": true,
   "permissions": {
     "allow": [
-      "Bash(npx expo:*)", "Bash(npx tsc:*)", "Bash(npx jest:*)", "Bash(npm test:*)",
-      "Bash(npm run:*)", "Bash(npx prettier:*)", "Bash(bundle exec pod:*)"
+      "Bash(bunx tsc:*)", "Bash(bunx jest:*)",
+      "Bash(bun run:*)", "Bash(bunx expo:*)", "Bash(bunx prettier:*)", "Bash(pod install:*)"
     ]
   }
 }

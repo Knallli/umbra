@@ -4,9 +4,7 @@
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/ui": "~58.0.22",
-    "@gorhom/bottom-sheet": "^5.2.14",
     "expo": "~58.0.17",
-    "expo-build-properties": "~58.0.11",
     "expo-constants": "~58.0.13",
     "expo-dev-client": "~58.0.14",
     "expo-device": "~58.0.5",
@@ -43,6 +41,8 @@
     "@types/jest": "^30.0.0",
     "@types/react": "~19.3.0",
     "eas-cli": "^25.3.0",
+    "eslint": "^9.0.0",
+    "eslint-config-expo": "~58.0.4",
     "jest": "^30.5.2",
     "jest-expo": "^58.0.12",
     "prettier": "^3.9.10",
