@@ -15,7 +15,7 @@ final class Ble: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unch
   private let queue = DispatchQueue(label: "de.rahns.umbra.ble")
   private var central: CBCentralManager!
   private var known: [UUID: CBPeripheral] = [:]
-  private var pending: [String: Pending] = [:]
+  private var pending: [String: [Pending]] = [:]
   private var chars: [String: CBCharacteristic] = [:]
   private var handlers: [String: (Data) -> Void] = [:]
   private var readyId: UUID?  // peripheral with discovered characteristics
@@ -38,8 +38,8 @@ final class Ble: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unch
 
   // MARK: Pending operations
 
-  private func complete(_ key: String, _ value: Any) { pending[key]?.finish(.success(value)) }
-  private func fail(_ key: String, _ error: Error) { pending[key]?.finish(.failure(error)) }
+  private func complete(_ key: String, _ value: Any) { for p in pending[key] ?? [] { p.finish(.success(value)) } }
+  private func fail(_ key: String, _ error: Error) { for p in pending[key] ?? [] { p.finish(.failure(error)) } }
 
   /// Registers `key`, runs `start` on the queue and waits for complete/fail or the timeout.
   private func op<T>(_ key: String, timeout: Double, _ start: @escaping () -> Void) async throws -> T {
@@ -50,13 +50,14 @@ final class Ble: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unch
         let finish: (Result<Any, Error>) -> Void = { r in
           guard !done else { return }
           done = true
-          if self.pending[key]?.token == token { self.pending[key] = nil }
+          self.pending[key]?.removeAll { $0.token == token }
+          if self.pending[key]?.isEmpty == true { self.pending[key] = nil }
           switch r {
           case .success(let v): c.resume(returning: v as! T)
           case .failure(let e): c.resume(throwing: e)
           }
         }
-        self.pending[key] = Pending(token: token, finish: finish)
+        self.pending[key, default: []].append(Pending(token: token, finish: finish))
         self.queue.asyncAfter(deadline: .now() + timeout) { finish(.failure(BleError.timeout(key))) }
         start()
       }
@@ -64,7 +65,7 @@ final class Ble: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unch
   }
 
   private func failAll(_ error: Error) {
-    for p in Array(pending.values) { p.finish(.failure(error)) }
+    for p in pending.values.flatMap({ $0 }) { p.finish(.failure(error)) }
   }
 
   // MARK: State, scan, connect
@@ -249,7 +250,8 @@ final class Ble: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unch
 
   func notify(_ c: String, timeout: Double = 10) async throws {
     let _: Bool = try await op("n:" + c, timeout: timeout) {
-      if let ch = self.missing("n:" + c, c) { self.link?.setNotifyValue(true, for: ch) }
+      guard let ch = self.missing("n:" + c, c) else { return }
+      if ch.isNotifying { self.complete("n:" + c, true) } else { self.link?.setNotifyValue(true, for: ch) }  // no callback when the state is unchanged
     }
   }
 

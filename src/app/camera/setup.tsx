@@ -11,7 +11,7 @@ import { color, radius, space, type } from '@/design/tokens';
 import { cameraErrorMessage } from '@/features/camera/errors';
 import { closeCamera, connectCamera } from '@/features/camera/session';
 import { useCamera } from '@/features/camera/store';
-import { setCameraCredentials, useSettings, type Settings } from '@/features/settings/settings';
+import { deleteCameraCredentials, getCameraCredentials, setCameraCredentials, useSettings, type Settings } from '@/features/settings/settings';
 import de from '@/i18n/de';
 
 type Mode = Settings['camera']['mode'];
@@ -80,10 +80,18 @@ export default function CameraSetup() {
 
   const confirm = () =>
     run(de.camera.testing, async () => {
+      const { mode: m, host: h, fingerprint: fp, auth } = useSettings.getState().settings.camera;
+      const old = await getCameraCredentials();
       await update({ camera: { mode: 'pcRemote', host: host.trim(), fingerprint, auth: 'ssh' } });
       await setCameraCredentials(user, password);
       try {
-        await connectCamera();
+        await connectCamera({ homeOnly: true });
+      } catch (e) {
+        // a failed test must not leave the camera set up
+        await update({ camera: { mode: m, host: h, fingerprint: fp, auth } });
+        if (old) await setCameraCredentials(old.user, old.password);
+        else await deleteCameraCredentials();
+        throw e;
       } finally {
         await closeCamera().catch(() => undefined);
       }

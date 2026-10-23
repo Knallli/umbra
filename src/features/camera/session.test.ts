@@ -132,6 +132,14 @@ describe('connectCamera / closeCamera', () => {
     await closeCamera(jest.fn(async () => reply(0x2001)));
   });
 
+  it('homeOnly never uses the camera Wi-Fi, even with a BLE pairing', async () => {
+    settings({ mode: 'pcRemote', bleId: 'B1', host: '192.168.1.50', auth: 'plain' });
+    (connect as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('unreachable'), { code: 'ERR_IO' }));
+    (startCameraWifi as jest.Mock).mockClear();
+    await expect(connectCamera({ homeOnly: true })).rejects.toThrow('unreachable');
+    expect(startCameraWifi).not.toHaveBeenCalled();
+  });
+
   it('never falls back on a host key mismatch', async () => {
     settings({ mode: 'pcRemote', bleId: 'B1', host: '192.168.1.50', auth: 'plain' });
     (connect as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('mismatch'), { code: 'ERR_HOSTKEY' }));

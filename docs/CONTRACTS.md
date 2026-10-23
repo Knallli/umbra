@@ -196,13 +196,14 @@ type CameraFile = { fileId: number; path: string; name: string; folder: string; 
 type CameraContent = { contentId: number; createdUtc: number; files: CameraFile[] };
 
 openSession(mode: 'pcRemote' | 'smartphone'): Promise<{ model: string; serial: string }>; // PTPIP.md §3 per mode
-connectCamera(): Promise<{ model: string; serial: string }>;  // home network first (pcRemote to settings.camera.host, 5 s), else camera Wi-Fi (BLE wifi start → join → plain connect)
+connectCamera(opts?: { homeOnly?: boolean }): Promise<{ model: string; serial: string }>;  // home network first (pcRemote to settings.camera.host, 5 s), else camera Wi-Fi (BLE wifi start → join → plain connect); homeOnly: PC Remote setup test, never the camera Wi-Fi
 connectedMode(): 'smartphone' | 'pcRemote' | null;           // mode of the open connection
 closeCamera(): Promise<void>;                                 // smartphone: leave transfer, end direct connection, leave Wi-Fi
 listContents(): Promise<CameraContent[]>;                     // 0x923B first, 0x923C only if n > 0, cursor must advance
-thumbnail(c: CameraContent, f: CameraFile): Promise<string>;  // 0x923E type 1, cached file:// uri
+thumbnail(c: CameraContent, f: CameraFile): Promise<string>;  // 0x923E type 1, cached file:// uri (name includes contentId, createdUtc, fileId, size)
 ```
 
+- PC Remote setup saves host/fingerprint/credentials, tests with `connectCamera({ homeOnly: true })` and restores the previous setup on failure.
 - Home first: tried when `host` is set and the phone is on Wi-Fi (always when there is no `bleId`). Only `ERR_TIMEOUT`/`ERR_IO` fall back to camera Wi-Fi; `ERR_HOSTKEY`/`ERR_AUTH` are thrown. `settings.camera.mode` is only the mode last set up.
 - While on the camera Wi-Fi, uploads pause (`offline`; with `immich.wifiOnly` off iOS may route them over cellular, but failed attempts would burn the retry budget); leaving it kicks the queue.
 

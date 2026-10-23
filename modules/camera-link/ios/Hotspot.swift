@@ -30,12 +30,11 @@ enum Hotspot {
     monitor.start(queue: DispatchQueue(label: "de.rahns.umbra.hotspot"))
     defer { monitor.cancel() }
 
-    // fetchCurrent needs Location permission; without it only the gateway can confirm the join.
-    let canReadSsid = Gps.permission == "whenInUse" || Gps.permission == "always"
+    // fetchCurrent needs no Location permission for a network this app configured; a gateway alone could be the home router.
     let deadline = Date().addingTimeInterval(20)
     while Date() < deadline {
       let current = await NEHotspotNetwork.fetchCurrent()?.ssid
-      if current == ssid || (!canReadSsid && current == nil), let path = box.value, let gw = gateway(path) { return gw }
+      if current == ssid, let path = box.value, let gw = gateway(path) { return gw }
       try await Task.sleep(for: .milliseconds(500))
     }
     throw BleError.wifiJoin("Wi-Fi \(ssid) not connected within 20 s")

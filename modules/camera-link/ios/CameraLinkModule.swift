@@ -223,8 +223,12 @@ public class CameraLinkModule: Module {
         guid = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
       case "plain":
         guid = try guidBytes(t.guid ?? "")
-        command = try SocketStream(host: host, port: 15740)
-        event = try SocketStream(host: host, port: 15740)
+        let cmd = try SocketStream(host: host, port: 15740)
+        do { event = try SocketStream(host: host, port: 15740) } catch {
+          cmd.close()  // teardown cannot see it yet
+          throw error
+        }
+        command = cmd
       default:
         throw CameraError.initFailed("unknown transport")
       }

@@ -125,29 +125,31 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
 /**
  * Tries the home network (PC Remote) first when a host is set up, so the phone stays online for Immich;
  * falls back to the camera's own Wi-Fi only when the camera is unreachable there. Remembers a changed model.
+ * `homeOnly` (PC Remote setup test) never uses the camera Wi-Fi, so a wrong host cannot look like success.
  */
-export function connectCamera(): Promise<{ model: string; serial: string }> {
+export function connectCamera({ homeOnly = false }: { homeOnly?: boolean } = {}): Promise<{ model: string; serial: string }> {
   return serial(async () => {
     connecting = true;
     closing = false;
     try {
-      return await connectNow();
+      return await connectNow(homeOnly);
     } finally {
       connecting = false;
     }
   });
 }
 
-async function connectNow(): Promise<{ model: string; serial: string }> {
+async function connectNow(homeOnly: boolean): Promise<{ model: string; serial: string }> {
   const { camera } = await getSettings();
   let result: { model: string; serial: string } | undefined;
   if (camera.host && (!camera.bleId || (await getNetworkStateAsync()).type === NetworkStateType.WIFI)) {
     result = await connectHome(camera).catch((e) => {
       // only "not there" falls back; a host key or login error must reach the user
-      if (!closing && camera.bleId && ['ERR_TIMEOUT', 'ERR_IO'].includes((e as { code?: string }).code ?? '')) return undefined;
+      if (!homeOnly && !closing && camera.bleId && ['ERR_TIMEOUT', 'ERR_IO'].includes((e as { code?: string }).code ?? '')) return undefined;
       throw e;
     });
   }
+  if (homeOnly && !result) throw Object.assign(new Error('Camera not reachable on this network'), { code: 'ERR_TIMEOUT' });
   result ??= await connectSmartphone(camera);
   if (result.model && result.model !== camera.model) await useSettings.getState().update({ camera: { model: result.model } });
   return result;
@@ -232,7 +234,7 @@ async function closeNow(tx: Tx): Promise<void> {
 
 /** Cached 0x923E type-1 thumbnail as a file:// uri; the name is deterministic so a reload reuses it. */
 export async function thumbnail(content: CameraContent, file: CameraFile, tx: Tx = transaction): Promise<string> {
-  const dest = new File(ensureDir(new Directory(Paths.cache, 'camera-thumbs')), `${content.contentId}-${file.fileId}.jpg`);
+  const dest = new File(ensureDir(new Directory(Paths.cache, 'camera-thumbs')), `${content.contentId}-${content.createdUtc}-${file.fileId}-${file.size}.jpg`); // contentIds restart after a card format
   if (dest.exists && dest.size > 0) return dest.uri;
   const reply = await tx(Op.GetContentsCompressedData, [content.contentId, (SLOT << 24) | file.fileId, 1]);
   if (reply.code === Rc.DeviceBusy || reply.code === Rc.OperationNotSupported) throw new CameraBusyError(reply.code);
