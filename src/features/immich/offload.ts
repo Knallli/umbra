@@ -11,6 +11,8 @@ export function hexToBase64(hex: string): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
+export const base64ToHex = (b64: string) => [...atob(b64)].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+
 const pinned = new Map<string, number>(); // counted: the editor and saveEdit can pin the same photo
 /** Marks an original as in use (editor, export) so offload keeps it. Unpin in a finally/cleanup. */
 export const pin = (id: string) => void pinned.set(id, (pinned.get(id) ?? 0) + 1);
@@ -35,21 +37,34 @@ export async function offloadOriginal(photoId: string): Promise<void> {
   const file = new File(p.localUri);
   if (!file.exists) throw new Error('Local original is missing');
   if ((await file.digest('SHA-1')) !== p.sha1) throw new Error('Local file changed since import; keeping it');
+  if (pinned.has(photoId)) throw new Error('In use; keeping the local original'); // pinned during the checks above
 
   file.delete();
   await patchPhoto(p.id, { localUri: null });
 }
 
-/** Offloads every uploaded original when the setting is on. Per-photo failures are returned, not thrown. */
+const GB = 1e9; // as iOS Settings counts
+
+/**
+ * Keeps local originals within the quota: while they use more, offloads uploaded ones oldest first (capture date).
+ * Per-photo failures (pinned, checksum mismatch) are returned, not thrown, and that photo stays.
+ */
 export async function offloadEligible(): Promise<{ offloaded: number; errors: { photoId: string; error: string }[] }> {
   const result = { offloaded: 0, errors: [] as { photoId: string; error: string }[] };
-  if (!(await getSettings()).immich.offloadOriginals) return result;
-  const rows = await (await getDb()).getAllAsync<{ id: string }>(
-    'SELECT id FROM photos WHERE immich_asset_id IS NOT NULL AND local_uri IS NOT NULL',
+  const { immich } = await getSettings();
+  if (!immich.offloadOriginals) return result;
+  const db = await getDb();
+  const used = (await db.getFirstAsync<{ n: number }>('SELECT COALESCE(SUM(file_size), 0) AS n FROM photos WHERE local_uri IS NOT NULL'))?.n ?? 0;
+  let over = used - immich.localQuotaGb * GB;
+  if (over <= 0) return result;
+  const rows = await db.getAllAsync<{ id: string; file_size: number }>(
+    'SELECT id, file_size FROM photos WHERE immich_asset_id IS NOT NULL AND local_uri IS NOT NULL ORDER BY COALESCE(capture_date, created_at)',
   );
-  for (const { id } of rows) {
+  for (const { id, file_size } of rows) {
+    if (over <= 0) break;
     try {
       await offloadOriginal(id);
+      over -= file_size;
       result.offloaded++;
     } catch (e) {
       result.errors.push({ photoId: id, error: String(e instanceof Error ? e.message : e) });

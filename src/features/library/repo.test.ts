@@ -1,11 +1,54 @@
-import { dayKey } from './repo';
+import { getDb } from '@/lib/db';
+import Storage from 'expo-sqlite/kv-store';
+import { dayKey, deletePhoto, dropImmichDuplicates, pairOrphans } from './repo';
 
-jest.mock('@/lib/db', () => ({}));
-jest.mock('@/lib/fs', () => ({}));
+jest.mock('@/lib/db', () => ({ getDb: jest.fn(), rowToPhoto: (r: object) => r, toRel: (u: string) => u }));
+jest.mock('@/lib/fs', () => ({ removeFile: jest.fn() }));
+jest.mock('expo-sqlite/kv-store', () => ({ __esModule: true, default: {} }));
+jest.mock('./store', () => ({ bumpLibrary: jest.fn() }));
 
 it('dayKey uses the camera-local date, falling back to created_at', () => {
   expect(dayKey('2026-10-23T23:30:00+02:00', '2026-10-24T00:00:00Z')).toBe('2026-10-23');
   const d = new Date('2026-03-05T12:00:00Z');
   const local = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   expect(dayKey(null, d.toISOString())).toBe(local);
+});
+
+it('pairOrphans links a RAW and a JPEG by base name within 36 h only', async () => {
+  const h = 3600_000;
+  const rows = [
+    { id: 'raw1', file_name: 'DSC00101.ARW', kind: 'raw', file_mtime: 0 },
+    { id: 'jpg1', file_name: 'dsc00101.jpg', kind: 'jpeg', file_mtime: 2 * h }, // other source, other zone
+    { id: 'raw2', file_name: 'DSC00102.ARW', kind: 'raw', file_mtime: 0 },
+    { id: 'jpg2', file_name: 'DSC00102.JPG', kind: 'jpeg', file_mtime: 400 * 24 * h }, // counter reset, a year later
+  ];
+  const runAsync = jest.fn();
+  (getDb as jest.Mock).mockResolvedValue({ getAllAsync: async () => rows, runAsync });
+  expect(await pairOrphans()).toBe(1);
+  expect(runAsync.mock.calls.map((c) => c[1])).toEqual([['jpg1', 'raw1'], ['raw1', 'jpg1']]);
+});
+
+it('dropImmichDuplicates carries rating/flag over, unpairs siblings, then deletes the synced copies', async () => {
+  const runAsync = jest.fn();
+  const dupes = [{ id: 'dup1', immich_asset_id: 'a1', rating: 3, flag: 'pick' }, { id: 'dup2', immich_asset_id: 'a2', rating: 0, flag: null }];
+  (getDb as jest.Mock).mockResolvedValue({ getAllAsync: async () => dupes, getFirstAsync: async () => null, runAsync });
+  expect(await dropImmichDuplicates()).toBe(2);
+  expect(runAsync.mock.calls.map((c) => [c[0].split(' ')[0], c[1]])).toEqual([
+    ['UPDATE', [3, 'pick', 'a1', 'dup1']],
+    ['UPDATE', [0, null, 'a2', 'dup2']],
+    ['UPDATE', ['dup1', 'dup2']],
+    ['DELETE', ['dup1', 'dup2']],
+  ]);
+});
+
+it('deletePhoto keeps a sibling from another source and only unpairs it', async () => {
+  const runAsync = jest.fn();
+  const target = { id: 'jpg', session_id: 'immich-s', immich_asset_id: 'a1' };
+  const getAllAsync = jest.fn(async (_sql: string, _args: unknown[]) => [] as object[]); // no sibling in the same session
+  (getDb as jest.Mock).mockResolvedValue({ getFirstAsync: jest.fn().mockResolvedValueOnce(target).mockResolvedValue(null), getAllAsync, runAsync });
+  (Storage as any).getItemAsync = async () => null;
+  (Storage as any).setItemAsync = jest.fn();
+  await deletePhoto('jpg');
+  expect(getAllAsync.mock.calls[0][1]).toEqual(['jpg', 'immich-s']);
+  expect(runAsync.mock.calls.map((c) => [c[0].split(' ')[0], c[1]])).toEqual([['UPDATE', ['jpg']], ['DELETE', ['jpg']]]);
 });

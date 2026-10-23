@@ -1,5 +1,5 @@
 import Storage from 'expo-sqlite/kv-store';
-import { DEFAULT_SETTINGS, mergeSettings, useSettings } from './settings';
+import { DEFAULT_SETTINGS, ensureCameraGuid, mergeSettings, useSettings } from './settings';
 
 jest.mock('expo-secure-store', () => ({}));
 jest.mock('expo-sqlite/kv-store', () => ({ __esModule: true, default: { getItemAsync: jest.fn(), setItemAsync: jest.fn() } }));
@@ -24,5 +24,25 @@ describe('update before load', () => {
     await useSettings.getState().update({ saveToPhotos: true });
     expect(useSettings.getState().settings.immich.url).toBe('https://stored');
     expect(JSON.parse((Storage.setItemAsync as jest.Mock).mock.calls[0][1]).immich.url).toBe('https://stored');
+  });
+});
+
+describe('camera settings', () => {
+  it('defaults and validates the camera group', () => {
+    expect(DEFAULT_SETTINGS.camera).toEqual({ host: '', model: '', auth: 'ssh', fingerprint: '', guid: '', importRaw: true, mode: 'smartphone', bleId: '', gps: false });
+    const bad = mergeSettings({ camera: { host: 5, auth: 'x', guid: 'nothex', importRaw: 'no', mode: 'x', bleId: 3, gps: 'on' } });
+    expect(bad.camera).toEqual(DEFAULT_SETTINGS.camera);
+    const ok = mergeSettings({ camera: { host: ' 10.0.0.2 ', auth: 'plain', guid: 'a'.repeat(32), importRaw: false, mode: 'pcRemote', bleId: 'B1', gps: true } });
+    expect(ok.camera).toMatchObject({ host: '10.0.0.2', auth: 'plain', guid: 'a'.repeat(32), importRaw: false, mode: 'pcRemote', bleId: 'B1', gps: true });
+  });
+
+  it('merges a camera patch and generates the guid once', async () => {
+    (Storage.getItemAsync as jest.Mock).mockResolvedValue(null);
+    useSettings.setState({ settings: DEFAULT_SETTINGS, loaded: false });
+    await useSettings.getState().update({ camera: { host: '1.2.3.4' } });
+    const guid = await ensureCameraGuid();
+    expect(guid).toMatch(/^[0-9a-f]{32}$/);
+    expect(await ensureCameraGuid()).toBe(guid);
+    expect(useSettings.getState().settings.camera.host).toBe('1.2.3.4');
   });
 });

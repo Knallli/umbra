@@ -1,15 +1,20 @@
 import { Button, Form, Host, LabeledContent, Picker, SecureField, Section, Slider, Text, TextField, Toggle, useNativeState } from '@expo/ui/swift-ui';
-import { autocorrectionDisabled, background, foregroundStyle, keyboardType, listRowBackground, pickerStyle, scrollContentBackground, tag, textInputAutocapitalization } from '@expo/ui/swift-ui/modifiers';
+import { autocorrectionDisabled, background, disabled, foregroundStyle, keyboardType, listRowBackground, pickerStyle, scrollContentBackground, tag, textInputAutocapitalization } from '@expo/ui/swift-ui/modifiers';
+import { gpsStop } from 'camera-link';
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text as RNText, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { formatNumber } from '@/design/format';
+import { formatDateTime, formatNumber } from '@/design/format';
 import { color, space, type } from '@/design/tokens';
+import { isCameraSetUp } from '@/features/camera/errors';
+import { syncImmichLibrary } from '@/features/immich/library';
+import { useCamera } from '@/features/camera/store';
 import { createClient, normalizeBaseUrl } from '@/features/immich/client';
 import { processQueue, queueStats, retryFailed } from '@/features/immich/queue';
-import { getApiKey, setApiKey, useSettings, type AlbumMode } from '@/features/settings/settings';
+import { deleteCameraCredentials, getApiKey, setApiKey, useSettings, type AlbumMode } from '@/features/settings/settings';
 import de from '@/i18n/de';
 
 type Stats = Awaited<ReturnType<typeof queueStats>>;
@@ -24,7 +29,10 @@ const albumKinds = (['none', 'fixed', 'perSession'] as const).map((value) => ({ 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const { settings, update } = useSettings();
-  const { immich } = settings;
+  const { immich, camera } = settings;
+  const gps = useCamera((s) => s.gps);
+  const setUp = isCameraSetUp(camera);
+  const gpsAvailable = !!camera.bleId; // GPS runs over BLE, independent of how photos are transferred
   const [quality, setQuality] = useState(settings.exportQuality);
   const qualityRef = useRef(quality); // onEditingChanged fires before the state update is visible
   const [stats, setStats] = useState<Stats | null>(null);
@@ -38,10 +46,12 @@ export default function SettingsScreen() {
   const url = useNativeState(immich.url);
   const photosAlbum = useNativeState(settings.photosAlbumName);
   const fixedAlbum = useNativeState(immich.album.kind === 'fixed' ? immich.album.name : '');
+  const quota = useNativeState(String(immich.localQuotaGb));
 
   useEffect(() => {
     void getApiKey().then((k) => setHasKey(!!k));
     void queueStats().then(setStats);
+    void useCamera.getState().refreshGps();
   }, []);
 
   const saveKey = async () => {
@@ -49,6 +59,16 @@ export default function SettingsScreen() {
     await setApiKey(keyDraft);
     setKeyDraft('');
     setHasKey(true);
+  };
+
+  const [sync, setSync] = useState<Status>(null);
+  const runSync = async () => {
+    setSync({ kind: 'info', text: de.settings.syncing });
+    try {
+      setSync({ kind: 'ok', text: de.settings.syncDone((await syncImmichLibrary()).added) });
+    } catch (e) {
+      setSync({ kind: 'error', text: de.settings.syncFail(String(e instanceof Error ? e.message : e)) });
+    }
   };
 
   const runTest = async () => {
@@ -99,6 +119,23 @@ export default function SettingsScreen() {
   const setAlbum = (kind: AlbumMode['kind']) =>
     update({ immich: { album: kind === 'fixed' ? { kind, name: fixedAlbum.value || 'Umbra' } : ({ kind } as AlbumMode) } });
 
+  const forgetCamera = async () => {
+    await gpsStop().catch(() => undefined);
+    await deleteCameraCredentials();
+    await update({ camera: { bleId: '', host: '', fingerprint: '', model: '', gps: false } });
+    void useCamera.getState().refreshGps();
+  };
+
+  const gpsFooter = !gpsAvailable
+    ? de.settings.gpsNeedsSmartphone
+    : gps?.permission === 'denied'
+      ? de.settings.gpsDenied
+      : gps?.lastSentAt
+        ? de.settings.gpsLastSent(formatDateTime(new Date(gps.lastSentAt).toISOString()))
+        : camera.gps
+          ? de.settings.gpsNotSent
+          : '';
+
   return (
     <View style={styles.screen}>
       <RNText style={[styles.title, { paddingTop: insets.top + space.xs }]} accessibilityRole="header">
@@ -106,6 +143,24 @@ export default function SettingsScreen() {
       </RNText>
       <Host style={{ flex: 1 }} colorScheme="dark" seedColor={color.accent} useViewportSizeMeasurement>
         <Form modifiers={[scrollContentBackground('hidden'), background(color.bg)]}>
+          <Section title={de.settings.camera} footer={gpsFooter ? <Text>{gpsFooter}</Text> : undefined} modifiers={row}>
+            <LabeledContent label={de.settings.cameraModel}>
+              <Text>{setUp ? camera.model || de.camera.notSetUp : de.camera.notSetUp}</Text>
+            </LabeledContent>
+            <LabeledContent label={de.settings.cameraMode}>
+              <Text>{de.camera.modes[camera.mode]}</Text>
+            </LabeledContent>
+            <Button label={setUp ? de.settings.resetupCamera : de.settings.setupCamera} onPress={() => router.push('/camera/setup')} />
+            <Toggle label={de.settings.importRaw} isOn={camera.importRaw} onIsOnChange={(v) => void update({ camera: { importRaw: v } })} />
+            <Toggle
+              label={de.settings.sendGps}
+              isOn={camera.gps && gpsAvailable}
+              onIsOnChange={(v) => void useCamera.getState().setGps(v).catch(() => useCamera.getState().refreshGps())}
+              modifiers={[disabled(!gpsAvailable)]}
+            />
+            {setUp && <Button label={de.settings.forgetCamera} role="destructive" onPress={() => void forgetCamera()} />}
+          </Section>
+
           <Section title={de.settings.storage} footer={<Text>{de.settings.saveToPhotosFooter}</Text>} modifiers={row}>
             <Toggle label={de.settings.saveToPhotos} isOn={settings.saveToPhotos} onIsOnChange={(v) => void update({ saveToPhotos: v })} />
             {settings.saveToPhotos && (
@@ -156,6 +211,8 @@ export default function SettingsScreen() {
             </LabeledContent>
             <Button label={testing ? de.settings.testing : de.settings.test} onPress={() => void runTest()} />
             {test && <Text modifiers={[foregroundStyle(statusColor(test))]}>{test.text}</Text>}
+            <Button label={de.settings.syncLibrary} onPress={() => void runSync()} />
+            {sync && <Text modifiers={[foregroundStyle(statusColor(sync))]}>{sync.text}</Text>}
             <Picker label={de.settings.uploadMode} selection={immich.mode} modifiers={[pickerStyle('segmented')]} onSelectionChange={(v: 'off' | 'manual' | 'auto') => void update({ immich: { mode: v } })}>
               {modes.map((m) => (
                 <Text key={m.value} modifiers={[tag(m.value)]}>{m.label}</Text>
@@ -173,6 +230,18 @@ export default function SettingsScreen() {
               </LabeledContent>
             )}
             <Toggle label={de.settings.offload} isOn={immich.offloadOriginals} onIsOnChange={(v) => void update({ immich: { offloadOriginals: v } })} />
+            {immich.offloadOriginals && (
+              <LabeledContent label={de.settings.quota}>
+                <TextField
+                  text={quota}
+                  onTextChange={(t) => {
+                    const gb = Number(t.replace(',', '.'));
+                    if (t.trim() && Number.isFinite(gb) && gb >= 0) void update({ immich: { localQuotaGb: gb } });
+                  }}
+                  modifiers={[keyboardType('decimal-pad')]}
+                />
+              </LabeledContent>
+            )}
             <Button label={uploading ? de.settings.uploading : de.settings.uploadNow} onPress={() => void runUpload()} />
             {upload && <Text modifiers={[foregroundStyle(statusColor(upload))]}>{upload.text}</Text>}
             {stats && <Text modifiers={[foregroundStyle(color.textSecondary)]}>{de.settings.queue(stats.pending + stats.uploading, stats.failed, stats.done)}</Text>}

@@ -1,5 +1,7 @@
 import { NEUTRAL_RECIPE, isNeutral, mergeRecipe, type Recipe } from '@/features/editor/recipe';
 import { getDb, newId, parseRecipe, rowToPhoto, toAbs, toRel, type Flag, type Photo } from '@/lib/db';
+import Storage from 'expo-sqlite/kv-store';
+import { fileKey, SAME_FILE_WINDOW, type Known } from '@/features/import/plan';
 import { removeFile } from '@/lib/fs';
 import { bumpLibrary } from './store';
 
@@ -62,11 +64,82 @@ export async function getPair(id: string): Promise<{ cover: Photo; raw: Photo | 
   return { cover: p, raw: sibling?.kind === 'raw' ? sibling : null };
 }
 
-export async function existingKeys(): Promise<Set<string>> {
+export async function existingKeys(): Promise<Known> {
   const rows = await (await getDb()).getAllAsync<{ file_name: string; file_size: number; file_mtime: number }>(
     'SELECT file_name, file_size, file_mtime FROM photos',
   );
-  return new Set(rows.map((r) => `${r.file_name}|${r.file_size}|${r.file_mtime}`));
+  const known: Known = new Map();
+  for (const r of rows) {
+    const key = fileKey({ name: r.file_name, size: r.file_size });
+    known.set(key, [...(known.get(key) ?? []), r.file_mtime]);
+  }
+  return known;
+}
+
+const HIDDEN_KEY = 'immich.hidden';
+
+/** Immich asset ids deleted in Umbra; the library sync leaves them out. */
+export async function hiddenImmichIds(): Promise<Set<string>> {
+  return new Set(JSON.parse((await Storage.getItemAsync(HIDDEN_KEY)) ?? '[]') as string[]);
+}
+
+/** Every Immich asset id some row already stands for (its original or its uploaded edit). */
+export async function knownImmichIds(): Promise<Set<string>> {
+  const rows = await (await getDb()).getAllAsync<{ a: string | null; e: string | null }>(
+    'SELECT immich_asset_id AS a, immich_edit_asset_id AS e FROM photos WHERE immich_asset_id IS NOT NULL OR immich_edit_asset_id IS NOT NULL',
+  );
+  return new Set(rows.flatMap((r) => [r.a, r.e]).filter((x): x is string => !!x));
+}
+
+/**
+ * Removes Immich-synced rows whose asset a camera-imported row already stands for (an import and a sync that
+ * overlapped); the imported row wins and takes over rating and flag. Rows with an edit are kept.
+ * Siblings of removed rows are unpaired so pairOrphans can re-link them.
+ */
+export async function dropImmichDuplicates(): Promise<number> {
+  const db = await getDb();
+  const dupes = await db.getAllAsync<Record<string, any>>(
+    `SELECT p.* FROM photos p JOIN sessions s ON s.id = p.session_id
+     WHERE s.source = 'immich' AND p.recipe IS NULL AND p.immich_asset_id IN (
+       SELECT q.immich_asset_id FROM photos q JOIN sessions t ON t.id = q.session_id WHERE t.source != 'immich' AND q.immich_asset_id IS NOT NULL)`,
+  );
+  if (!dupes.length) return 0;
+  for (const d of dupes) {
+    await db.runAsync('UPDATE photos SET rating = MAX(rating, ?), flag = COALESCE(flag, ?) WHERE immich_asset_id = ? AND id != ?', [
+      d.rating ?? 0, d.flag, d.immich_asset_id, d.id,
+    ]);
+  }
+  const ids = dupes.map((r) => r.id as string);
+  const marks = ids.map(() => '?').join(',');
+  await db.runAsync(`UPDATE photos SET pair_id = NULL WHERE pair_id IN (${marks})`, ids);
+  await db.runAsync(`DELETE FROM photos WHERE id IN (${marks})`, ids);
+  await removeUnreferenced(dupes.map(rowToPhoto).flatMap((p) => [p.localUri, p.thumbUri, p.previewUri]));
+  bumpLibrary();
+  return ids.length;
+}
+
+const stem = (name: string) => name.replace(/\.[^.]*$/, '').toLowerCase();
+
+/** Links unpaired RAW and JPEG/HEIF siblings from different sources, e.g. a camera RAW and its JPEG from Immich. */
+export async function pairOrphans(): Promise<number> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ id: string; file_name: string; kind: string; file_mtime: number }>(
+    'SELECT id, file_name, kind, file_mtime FROM photos WHERE pair_id IS NULL',
+  );
+  const covers = new Map<string, typeof rows>();
+  for (const r of rows) if (r.kind !== 'raw') covers.set(stem(r.file_name), [...(covers.get(stem(r.file_name)) ?? []), r]);
+  let paired = 0;
+  for (const raw of rows.filter((r) => r.kind === 'raw')) {
+    const list = covers.get(stem(raw.file_name)) ?? [];
+    const i = list.findIndex((c) => Math.abs(c.file_mtime - raw.file_mtime) <= SAME_FILE_WINDOW);
+    if (i < 0) continue;
+    const [cover] = list.splice(i, 1);
+    await db.runAsync('UPDATE photos SET pair_id = ? WHERE id = ?', [cover.id, raw.id]);
+    await db.runAsync('UPDATE photos SET pair_id = ? WHERE id = ?', [raw.id, cover.id]);
+    paired++;
+  }
+  if (paired) bumpLibrary();
+  return paired;
 }
 
 export async function createSession(source: string): Promise<string> {
@@ -139,14 +212,30 @@ export async function saveRecipe(id: string, recipe: Recipe | null, editUri: str
   bumpLibrary();
 }
 
+/** Deletes files no remaining row points at (pair members can share thumb/preview). */
+async function removeUnreferenced(uris: (string | null)[]) {
+  const db = await getDb();
+  for (const uri of new Set(uris)) {
+    if (!uri) continue;
+    const rel = toRel(uri);
+    const used = await db.getFirstAsync('SELECT 1 FROM photos WHERE ? IN (local_uri, preview_uri, thumb_uri, edit_uri) LIMIT 1', [rel]);
+    if (!used) removeFile(uri);
+  }
+}
+
 export async function deletePhoto(id: string) {
   const db = await getDb();
-  const rows = await db.getAllAsync<Record<string, any>>('SELECT * FROM photos WHERE id = ? OR pair_id = ?', [id, id]);
-  if (!rows.length) return;
-  await db.runAsync(`DELETE FROM photos WHERE id IN (${rows.map(() => '?').join(',')})`, rows.map((r) => r.id));
-  // pair members share thumb/preview files, so de-duplicate
+  const target = await db.getFirstAsync<Record<string, any>>('SELECT * FROM photos WHERE id = ?', [id]);
+  if (!target) return;
+  // a sibling from another source (camera RAW + JPEG from Immich) may hold the only copy of its original: unpair, keep it
+  const rows = [target, ...(await db.getAllAsync<Record<string, any>>('SELECT * FROM photos WHERE pair_id = ? AND session_id = ?', [id, target.session_id]))];
+  const ids = rows.map((r) => r.id as string);
+  await db.runAsync('UPDATE photos SET pair_id = NULL WHERE pair_id = ?', [id]);
+  await db.runAsync(`DELETE FROM photos WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
   const photos = rows.map(rowToPhoto);
-  new Set(photos.flatMap((p) => [p.localUri, p.previewUri, p.thumbUri, p.editUri])).forEach(removeFile);
+  const fromImmich = photos.flatMap((p) => [p.immichAssetId, p.immichEditAssetId].filter((x): x is string => !!x));
+  if (fromImmich.length) await Storage.setItemAsync(HIDDEN_KEY, JSON.stringify([...(await hiddenImmichIds()), ...fromImmich]));
+  await removeUnreferenced(photos.flatMap((p) => [p.localUri, p.previewUri, p.thumbUri, p.editUri]));
   bumpLibrary();
 }
 

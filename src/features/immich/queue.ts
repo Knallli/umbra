@@ -114,13 +114,20 @@ export function processQueue() {
 
 type Skip = 'off' | 'offline' | 'wifi';
 
+let onCameraWifi = false;
+/** The camera's Wi-Fi has no internet, so iOS would upload over cellular; leaving it resumes the queue. */
+export function setCameraWifi(on: boolean) {
+  onCameraWifi = on;
+  if (!on) void kickQueue();
+}
+
 /** Why uploading is not allowed right now, if at all. Settings are re-read every call. */
-async function skipReason(): Promise<Skip | undefined> {
+export async function skipReason(): Promise<Skip | undefined> {
   const { immich } = await getSettings();
   if (immich.mode === 'off') return 'off';
   const net = await getNetworkStateAsync();
   if (!net.isConnected || net.isInternetReachable === false) return 'offline';
-  if (immich.wifiOnly && net.type !== NetworkStateType.WIFI && net.type !== NetworkStateType.ETHERNET) return 'wifi';
+  if (immich.wifiOnly && (onCameraWifi || (net.type !== NetworkStateType.WIFI && net.type !== NetworkStateType.ETHERNET))) return 'wifi';
 }
 
 async function run() {
@@ -143,6 +150,7 @@ async function run() {
       await uploadOne(client, row);
       await db.runAsync("UPDATE upload_queue SET status = 'done', last_error = NULL WHERE id = ?", [row.id]);
       out.done++;
+      if (row.variant === 'original') await offloadEligible().catch(() => undefined); // back under the quota right away, not after the whole pass
     } catch (e) {
       const f = afterFailure(row.attempts, Date.now());
       await db.runAsync('UPDATE upload_queue SET status = ?, attempts = ?, next_attempt_at = ?, last_error = ? WHERE id = ?', [
@@ -152,7 +160,7 @@ async function run() {
     }
     bumpLibrary();
   }
-  if (out.done) await offloadEligible().catch(() => undefined);
+  await offloadEligible().catch(() => undefined); // also catches leftovers from a pass the app was killed in
   return out;
 }
 

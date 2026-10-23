@@ -1,17 +1,20 @@
-import { Directory, File } from 'expo-file-system';
+import { File } from 'expo-file-system';
 import * as Engine from 'image-engine';
+import { withoutImmichCopies } from '@/features/immich/known';
+import { syncImmichLibrary } from '@/features/immich/library';
 import { enqueue, kickQueue } from '@/features/immich/queue';
 import { createSession, existingKeys, finishSession, insertPhoto, patchPhoto } from '@/features/library/repo';
 import { getSettings } from '@/features/settings/settings';
 import { newId, type Photo } from '@/lib/db';
 import { docDir, ensureDir, removeFile, uniqueFile } from '@/lib/fs';
 import { saveToPhotos } from '@/lib/photos';
-import { planImport } from './plan';
-import { scanDirectory, type ScanEntry } from './scan';
+import { planImport, type SourceEntry } from './plan';
 
 export type ImportSummary = {
   imported: number;
   duplicates: number;
+  /** Skipped without download: Immich already has them. */
+  inImmich: number;
   failed: { name: string; error: string }[];
   /** Imported fine, but a secondary step (Photos) failed. */
   warnings: { name: string; error: string }[];
@@ -24,12 +27,13 @@ const PREVIEW = 2048;
 
 /**
  * Copies new files from the card into the app, builds thumbs/previews, records them, and queues backups.
- * The source directory is only ever read.
+ * The source is only ever read.
  */
-export async function runImport(dir: Directory, onProgress?: ImportProgress, signal?: AbortSignal): Promise<ImportSummary> {
+export async function runImport(source: { label: string; entries: SourceEntry[] }, onProgress?: ImportProgress, signal?: AbortSignal): Promise<ImportSummary> {
   const settings = await getSettings();
-  const { toImport, duplicates, pairs } = planImport(scanDirectory(dir), await existingKeys());
-  const summary: ImportSummary = { imported: 0, duplicates: duplicates.length, failed: [], warnings: [] };
+  const { entries, known } = settings.immich.mode !== 'off' ? await withoutImmichCopies(source.entries) : { entries: source.entries, known: 0 };
+  const { toImport, duplicates, pairs } = planImport(entries, await existingKeys());
+  const summary: ImportSummary = { imported: 0, duplicates: duplicates.length, inImmich: known, failed: [], warnings: [] };
   if (!toImport.length) return summary;
 
   const coverOf = new Map(pairs.map(([raw, cover]) => [raw, cover]));
@@ -37,10 +41,10 @@ export async function runImport(dir: Directory, onProgress?: ImportProgress, sig
   // covers first so the RAW can reuse the cover's thumb/preview
   const ordered = [...toImport].sort((a, b) => Number(rawCovered.has(a)) - Number(rawCovered.has(b)));
 
-  const sessionId = await createSession(dir.name || 'card');
+  const sessionId = await createSession(source.label);
   const originals = ensureDir(docDir('originals', sessionId));
   const derived = ensureDir(docDir('derived'));
-  const done = new Map<ScanEntry, Photo>();
+  const done = new Map<SourceEntry, Photo>();
 
   for (const [i, entry] of ordered.entries()) {
     if (signal?.aborted) break;
@@ -48,7 +52,7 @@ export async function runImport(dir: Directory, onProgress?: ImportProgress, sig
     const copy = uniqueFile(originals, entry.name);
     let inserted = false;
     try {
-      await entry.file.copy(copy);
+      await entry.fetch(copy);
       if (copy.size !== entry.size) throw new Error(`Copy is ${copy.size} bytes, expected ${entry.size}`);
 
       const id = newId();
@@ -72,6 +76,19 @@ export async function runImport(dir: Directory, onProgress?: ImportProgress, sig
       done.set(entry, photo);
       summary.imported++;
       if (cover) await patchPhoto(cover.id, { pairId: id });
+      // Photos and Immich per photo, so uploads (and offload) run while the rest still copies.
+      // A RAW with a JPEG sibling is skipped for Photos (the JPEG covers it).
+      if (settings.saveToPhotos && !rawCovered.has(entry)) {
+        try {
+          await patchPhoto(id, { photosAssetId: await saveToPhotos(copy.uri, settings.photosAlbumName) });
+        } catch (e) {
+          summary.warnings.push({ name: entry.name, error: String(e instanceof Error ? e.message : e) });
+        }
+      }
+      if (settings.immich.mode !== 'off') {
+        await enqueue(id, 'original');
+        void kickQueue();
+      }
     } catch (e) {
       const error = String(e instanceof Error ? e.message : e);
       if (inserted) {
@@ -83,20 +100,9 @@ export async function runImport(dir: Directory, onProgress?: ImportProgress, sig
     }
   }
 
-  // Photos + Immich after the files are safe. A RAW with a JPEG sibling is skipped for Photos (the JPEG covers it).
-  for (const [entry, photo] of done) {
-    if (settings.saveToPhotos && !rawCovered.has(entry)) {
-      try {
-        await patchPhoto(photo.id, { photosAssetId: await saveToPhotos(photo.localUri!, settings.photosAlbumName) });
-      } catch (e) {
-        summary.warnings.push({ name: entry.name, error: String(e instanceof Error ? e.message : e) });
-      }
-    }
-    if (settings.immich.mode !== 'off') await enqueue(photo.id, 'original');
-  }
-
   await finishSession(sessionId, summary.imported);
+  // files skipped as already in Immich show up from there; a camera RAW may pair with a JPEG that came from Immich
+  void syncImmichLibrary().catch(() => undefined);
   onProgress?.(ordered.length, ordered.length, '');
-  void kickQueue();
   return summary;
 }

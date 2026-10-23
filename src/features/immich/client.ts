@@ -6,6 +6,19 @@ export const DEVICE_ID = 'umbra-ios';
 
 export type ImmichAsset = { id: string; checksum: string; originalFileName: string; isTrashed: boolean };
 export type ImmichAlbum = { id: string; albumName: string };
+export type ImmichSearchAsset = ImmichAsset & {
+  type: string;
+  fileCreatedAt: string;
+  fileModifiedAt: string;
+  localDateTime: string;
+  width?: number | null;
+  height?: number | null;
+  exifInfo?: {
+    exifImageWidth?: number | null; exifImageHeight?: number | null; fileSizeInByte?: number | null; make?: string | null; model?: string | null;
+    lensModel?: string | null; iso?: number | null; fNumber?: number | null; exposureTime?: string | null; focalLength?: number | null;
+    latitude?: number | null; longitude?: number | null; rating?: number | null;
+  };
+};
 
 /** `photos.example.com/api/` -> `https://photos.example.com` */
 export function normalizeBaseUrl(url: string): string {
@@ -52,6 +65,26 @@ export function createClient(baseUrl: string, apiKey: string) {
       // 201 = created, 200 = duplicate of an existing asset (id is the existing one)
       if (res.status !== 200 && res.status !== 201) throw new ImmichError(`Immich upload ${res.status}: ${res.body.slice(0, 200)}`, res.status);
       return JSON.parse(res.body) as { id: string; status: 'created' | 'duplicate' };
+    },
+
+    /**
+     * All pages of a metadata search.
+     * ponytail: uses the v1-v3 fields (`takenAfter`, `model`, `page`, ...), deprecated since 3.2 in favour of
+     * `filter`/`cursor`; switch before Immich 4 drops them.
+     */
+    async search(query: Record<string, unknown>, signal?: AbortSignal) {
+      type Page = { assets: { items: ImmichSearchAsset[]; nextPage: string | null } };
+      const items: ImmichSearchAsset[] = [];
+      for (let page: number | null = 1; page; ) {
+        const res: Page = await json<Page>('/search/metadata', { method: 'POST', signal, body: JSON.stringify({ ...query, page, size: 1000 }) });
+        items.push(...res.assets.items);
+        page = res.assets.nextPage ? Number(res.assets.nextPage) : null;
+      }
+      return items;
+    },
+
+    async downloadThumbnail(id: string, size: 'thumbnail' | 'preview', dest: File) {
+      await File.downloadFileAsync(`${base}/api/assets/${id}/thumbnail?size=${size}`, dest, { headers, idempotent: true });
     },
 
     async downloadOriginal(id: string, dest: File) {

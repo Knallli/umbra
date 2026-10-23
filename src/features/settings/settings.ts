@@ -1,3 +1,4 @@
+import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import Storage from 'expo-sqlite/kv-store';
 import { create } from 'zustand';
@@ -15,6 +16,19 @@ export type Settings = {
     wifiOnly: boolean;
     album: AlbumMode;
     offloadOriginals: boolean;
+    /** With offload on: local originals may use this much (GB); the oldest uploaded ones go first. */
+    localQuotaGb: number;
+  };
+  camera: {
+    host: string;
+    model: string;
+    auth: 'ssh' | 'plain';
+    fingerprint: string;
+    guid: string;
+    importRaw: boolean;
+    mode: 'smartphone' | 'pcRemote';
+    bleId: string;
+    gps: boolean;
   };
 };
 
@@ -23,7 +37,8 @@ export const DEFAULT_SETTINGS: Settings = {
   photosAlbumName: 'Umbra',
   exportFormat: 'jpeg',
   exportQuality: 0.9,
-  immich: { url: '', mode: 'off', wifiOnly: true, album: { kind: 'none' }, offloadOriginals: false },
+  immich: { url: '', mode: 'off', wifiOnly: true, album: { kind: 'none' }, offloadOriginals: false, localQuotaGb: 20 },
+  camera: { host: '', model: '', auth: 'ssh', fingerprint: '', guid: '', importRaw: true, mode: 'smartphone', bleId: '', gps: false },
 };
 
 const KEY = 'settings';
@@ -34,6 +49,8 @@ export function mergeSettings(raw: unknown, defaults: Settings = DEFAULT_SETTING
   const r = isObj(raw) ? raw : {};
   const im = isObj(r.immich) ? r.immich : {};
   const d = defaults.immich;
+  const cam = isObj(r.camera) ? r.camera : {};
+  const cd = defaults.camera;
   const str = (v: unknown, fallback: string) => (typeof v === 'string' ? v : fallback);
   const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
   const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T) => (options.includes(v as T) ? (v as T) : fallback);
@@ -58,11 +75,26 @@ export function mergeSettings(raw: unknown, defaults: Settings = DEFAULT_SETTING
       wifiOnly: bool(im.wifiOnly, d.wifiOnly),
       album,
       offloadOriginals: bool(im.offloadOriginals, d.offloadOriginals),
+      localQuotaGb: typeof im.localQuotaGb === 'number' && im.localQuotaGb >= 0 ? im.localQuotaGb : d.localQuotaGb,
+    },
+    camera: {
+      host: str(cam.host, cd.host).trim(),
+      model: str(cam.model, cd.model),
+      auth: oneOf(cam.auth, ['ssh', 'plain'], cd.auth),
+      fingerprint: str(cam.fingerprint, cd.fingerprint),
+      guid: typeof cam.guid === 'string' && /^[0-9a-f]{32}$/.test(cam.guid) ? cam.guid : cd.guid,
+      importRaw: bool(cam.importRaw, cd.importRaw),
+      mode: oneOf(cam.mode, ['smartphone', 'pcRemote'], cd.mode),
+      bleId: str(cam.bleId, cd.bleId),
+      gps: bool(cam.gps, cd.gps),
     },
   };
 }
 
-export type SettingsPatch = Partial<Omit<Settings, 'immich'>> & { immich?: Partial<Settings['immich']> };
+export type SettingsPatch = Partial<Omit<Settings, 'immich' | 'camera'>> & {
+  immich?: Partial<Settings['immich']>;
+  camera?: Partial<Settings['camera']>;
+};
 
 type State = {
   settings: Settings;
@@ -87,7 +119,7 @@ export const useSettings = create<State>((set, get) => ({
   },
   async update(patch) {
     const cur = get().loaded ? get().settings : await get().load(); // never merge a patch onto unseen defaults
-    const settings = mergeSettings({ ...cur, ...patch, immich: { ...cur.immich, ...patch.immich } });
+    const settings = mergeSettings({ ...cur, ...patch, immich: { ...cur.immich, ...patch.immich }, camera: { ...cur.camera, ...patch.camera } });
     set({ settings });
     await Storage.setItemAsync(KEY, JSON.stringify(settings));
   },
@@ -103,3 +135,26 @@ const API_KEY = 'immich.apiKey';
 export const getApiKey = () => SecureStore.getItemAsync(API_KEY);
 export const setApiKey = (key: string) => SecureStore.setItemAsync(API_KEY, key.trim());
 export const deleteApiKey = () => SecureStore.deleteItemAsync(API_KEY);
+
+const CAMERA_USER = 'camera.user';
+const CAMERA_PASSWORD = 'camera.password';
+export async function getCameraCredentials(): Promise<{ user: string; password: string } | null> {
+  const [user, password] = await Promise.all([SecureStore.getItemAsync(CAMERA_USER), SecureStore.getItemAsync(CAMERA_PASSWORD)]);
+  return user && password ? { user, password } : null;
+}
+export async function setCameraCredentials(user: string, password: string) {
+  await SecureStore.setItemAsync(CAMERA_USER, user.trim());
+  await SecureStore.setItemAsync(CAMERA_PASSWORD, password);
+}
+export async function deleteCameraCredentials() {
+  await Promise.all([SecureStore.deleteItemAsync(CAMERA_USER), SecureStore.deleteItemAsync(CAMERA_PASSWORD)]);
+}
+
+/** The pairing GUID for plain PTP/IP, generated once and persisted. */
+export async function ensureCameraGuid(): Promise<string> {
+  const { camera } = await getSettings();
+  if (camera.guid) return camera.guid;
+  const guid = Array.from(Crypto.getRandomBytes(16), (b) => b.toString(16).padStart(2, '0')).join('');
+  await useSettings.getState().update({ camera: { guid } });
+  return guid;
+}

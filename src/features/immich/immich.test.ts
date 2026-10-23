@@ -1,6 +1,8 @@
 import { getPhoto, patchPhoto } from '@/features/library/repo';
 import { createClient, normalizeBaseUrl } from './client';
-import { hexToBase64, offloadOriginal, pin, unpin } from './offload';
+import { getSettings } from '@/features/settings/settings';
+import { getDb } from '@/lib/db';
+import { hexToBase64, offloadEligible, offloadOriginal, pin, unpin } from './offload';
 import { afterFailure, backoffMs, MAX_ATTEMPTS } from './queue';
 
 const mockDelete = jest.fn();
@@ -101,6 +103,22 @@ describe('offloadOriginal', () => {
     mockGetAsset.mockResolvedValue({ ...good, isTrashed: true });
     await expect(offloadOriginal('p1')).rejects.toThrow(/trash/);
     expect(mockDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe('offloadEligible', () => {
+  const photo = { id: 'p1', localUri: 'file:///o/a.arw', immichAssetId: 'a1', sha1: 'a9993e364706816aba3e25717850c26c9cd0d89d' };
+  it('offloads oldest first only until local originals fit the quota', async () => {
+    jest.clearAllMocks();
+    mockExists = true;
+    mockDigest.mockResolvedValue(photo.sha1);
+    mockGetAsset.mockResolvedValue({ checksum: 'qZk+NkcGgWq6PiVxeFDCbJzQ2J0=', isTrashed: false });
+    (getPhoto as jest.Mock).mockImplementation(async (id: string) => ({ ...photo, id }));
+    (getSettings as jest.Mock).mockResolvedValue({ immich: { offloadOriginals: true, localQuotaGb: 2 } });
+    const rows = [{ id: 'oldest', file_size: 0.6e9 }, { id: 'older', file_size: 0.6e9 }, { id: 'newer', file_size: 0.6e9 }];
+    (getDb as jest.Mock).mockResolvedValue({ getFirstAsync: async () => ({ n: 3e9 }), getAllAsync: async () => rows });
+    expect((await offloadEligible()).offloaded).toBe(2); // 3 GB - 1.2 GB = 1.8 GB <= 2 GB
+    expect((patchPhoto as jest.Mock).mock.calls.map((c) => c[0])).toEqual(['oldest', 'older']);
   });
 });
 

@@ -13,6 +13,7 @@ import { RawBadge } from '@/components/RawBadge';
 import { color, radius, space, type } from '@/design/tokens';
 import { exportPhotos, sharePhoto } from '@/features/export/export';
 import { addToAlbum, createAlbum, deletePhoto, getPair, listAlbums, setFlag, setRating } from '@/features/library/repo';
+import { ensurePreview } from '@/features/immich/library';
 import { useLibrary } from '@/features/library/store';
 import { useSettings } from '@/features/settings/settings';
 import de from '@/i18n/de';
@@ -36,6 +37,8 @@ export default function PhotoScreen() {
       alive = false;
     };
   }, [id, version]);
+
+  useEffect(() => void ensurePreview(id).catch(() => undefined), [id]); // Immich-only photos arrive with a thumbnail-sized preview
 
   if (data === 'missing' || data === null) {
     return (

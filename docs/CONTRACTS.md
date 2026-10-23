@@ -88,7 +88,7 @@ upload_queue(
 )
 ```
 
-Uniqueness for de-dupe: `(file_name, file_size, file_mtime)`.
+Uniqueness for de-dupe: same `(file_name, file_size)` and `file_mtime` within 36 h. FAT timestamps over USB and the camera's Wi-Fi timestamps differ by up to the camera/phone time-zone gap, so an exact mtime match would miss the same file across sources; name+size alone would swallow a new uncompressed ARW (constant size) after the file number resets.
 RAW+JPEG pair: same base name (`DSC01234.ARW` + `DSC01234.JPG`) in one import → `pair_id` set on both; the grid shows the JPEG as the cover with a "RAW" badge, the editor uses the RAW.
 
 ## 4. Settings (`expo-sqlite/kv-store`, key `settings`, JSON) and secrets (`expo-secure-store`)
@@ -103,18 +103,34 @@ type Settings = {
     mode: 'off' | 'manual' | 'auto';
     wifiOnly: boolean;
     album: { kind: 'none' } | { kind: 'fixed'; name: string } | { kind: 'perSession' };
-    offloadOriginals: boolean;                    // delete local original after verified upload
+    offloadOriginals: boolean;                    // delete local originals after verified upload, beyond the quota
+    localQuotaGb: number;                         // default 20; while local originals (sum of file_size) exceed it, uploaded ones are offloaded oldest first (capture date), checked after each upload and each pass
+  };
+  camera: {
+    host: string;                                 // last known camera IP, '' = not paired
+    model: string;                                // from GetDeviceInfo, e.g. 'ILCE-6700'
+    auth: 'ssh' | 'plain';                        // Access Authen. On / Off
+    fingerprint: string;                          // 'SHA256:<base64>' confirmed by the user, ssh only
+    guid: string;                                 // 32 hex chars, generated once, plain PTP/IP pairing
+    importRaw: boolean;                           // Wi-Fi import also downloads .ARW, default true
+    mode: 'smartphone' | 'pcRemote';              // default 'smartphone' (BLE + camera AP); 'pcRemote' = SSH on home Wi-Fi
+    bleId: string;                                // CoreBluetooth peripheral identifier, '' = not paired
+    gps: boolean;                                 // push iPhone location to the camera over BLE, default false
   };
 };
 ```
-Secret: SecureStore key `immich.apiKey`.
+Secrets: SecureStore keys `immich.apiKey`, `camera.user`, `camera.password`.
 
 ## 5. Immich
 
-- Auth: header `x-api-key`. Required key permissions: `asset.upload`, `asset.read`, `asset.download`, `album.create`, `album.read`, `albumAsset.create`.
+- Auth: header `x-api-key`. Required key permissions: `user.read`, `asset.upload`, `asset.read`, `asset.download`, `album.create`, `album.read`, `albumAsset.create`.
 - Upload: `POST {url}/api/assets` multipart (`assetData`, `deviceAssetId` = `umbra-<photoId>-<variant>`, `deviceId` = `umbra-ios`, `fileCreatedAt`, `fileModifiedAt`), header `x-immich-checksum: <sha1 hex>`. Response `{ id, status: 'created' | 'duplicate' }`.
+- Pre-check before download (`immich.mode` not off, uploads allowed on this network): `POST /api/search/metadata` `{ model: 'ILCE-6700', withExif: true, takenAfter, takenBefore, page, size: 1000 }` over the import's time range ±36 h; an entry whose name matches `originalFileName` (case-insensitive) and whose size equals `exifInfo.fileSizeInByte` within ±36 h of its `mtime` is skipped (unknown size never matches) and counted in `ImportSummary.inImmich`. Any failure or 10 s timeout imports everything. The fields are deprecated since server 3.2 (`filter`/`cursor`) but still accepted.
 - Verification before any offload: `GET /api/assets/{id}` and compare its `checksum` (base64 SHA-1) with the local SHA-1. Only on a match may `local_uri` be deleted.
 - Rehydrate: `GET /api/assets/{id}/original` → `Documents/originals/...`, then set `local_uri` again.
+- Library sync (`src/features/immich/library.ts`, on app start and from Einstellungen): `POST /api/search/metadata` `{ model: 'ILCE-6700', withExif: true, page, size: 1000 }`. Skipped when uploads are not allowed on this network. Each non-trashed image asset that is not an Umbra edit upload (`*-edit-<stamp>.<ext>`) and not yet known (by `immich_asset_id`/`immich_edit_asset_id`, by name+size+mtime ±36 h, or hidden) becomes a `photos` row with `local_uri` NULL, `immich_asset_id`, `sha1` = hex of `checksum`, metadata from `exifInfo`, `capture_date` = `localDateTime` without `Z`, in a session with source `immich`. Thumbnail: `GET /api/assets/{id}/thumbnail?size=thumbnail` into `Documents/derived` (also used as preview); the viewer replaces the preview with `size=preview` on first open. Originals come via rehydrate (editor, export). Deleting a row in Umbra hides its asset ids (original and edit) from later syncs (kv `immich.hidden`), it never deletes in Immich; a pair sibling from another session is unpaired, not deleted.
+- Pairing across sources: after a sync or import, unpaired RAW and JPEG/HEIF rows with the same base name (case-insensitive) and `file_mtime` within 36 h get `pair_id` on both.
+- Extra key permission for the sync: `asset.view` (thumbnails).
 - Verify endpoint shapes against the server version at runtime (`GET /api/server/version`) and the docs at https://api.immich.app.
 
 ## 6. Routes (expo-router, `src/app`)
@@ -123,11 +139,76 @@ Secret: SecureStore key `immich.apiKey`.
 (tabs)/index      Bibliothek
 (tabs)/import     Import
 (tabs)/settings   Einstellungen
+camera/browse     Card browser over Wi-Fi (thumbnails, select, import)
 photo/[id]        Viewer (rating, flag, EXIF, share, export)
 edit/[id]         Editor (modal, full screen)
 ```
 
-## 7. Design tokens (`src/design/tokens.ts`)
+## 7. Camera over Wi-Fi
+
+Wire protocol: `docs/PTPIP.md`. Native stays a thin transport; parsing and op order live in TypeScript (`src/features/camera`) so they are unit-tested.
+
+### Native module `camera-link` (`modules/camera-link`, alias `camera-link`)
+
+```ts
+type Transport =
+  | { kind: 'ssh'; user: string; password: string; fingerprint: string } // Access Authen. On
+  | { kind: 'plain'; guid: string };                                      // Access Authen. Off
+type PtpReply = { code: number; params: number[]; data: Uint8Array };
+
+scan(): Promise<{ host: string; ssh: boolean; plain: boolean }[]>; // unicast probe of the Wi-Fi /24 on ports 22 and 15740
+hostKey(host: string): Promise<string>;      // 'SHA256:<unpadded base64>' of the SSH host key, no login
+connect(host: string, t: Transport, friendlyName: string): Promise<void>; // SSH + both channels (or TCP) + PTP/IP init; no PTP ops
+transaction(op: number, params: number[], dataOut?: Uint8Array): Promise<PtpReply>; // one PTP transaction, never throws on a PTP response code
+download(contentId: number, fileRef: number, size: number, destUri: string): Promise<number>; // 0x923D loop, 4 MiB chunks, returns bytes written
+disconnect(): Promise<void>;                 // CloseSession best effort, close channels and SSH
+// events: onEvent { code, params }, onProgress { written, total }, onDisconnect { reason }
+```
+
+- One connection at a time; `connect` while connected disconnects first. Transactions are serialized natively.
+- SSH: the host key fingerprint is compared **before** any credential is sent. Mismatch rejects `ERR_HOSTKEY` with the actual fingerprint in the message.
+- Errors: `ERR_HOSTKEY`, `ERR_AUTH`, `ERR_INIT` (InitFail, pairing refused), `ERR_TIMEOUT` (30 s per reply; the connection is closed), `ERR_IO`, `ERR_PTP` (download only, message carries the hex code).
+- Params are u32 as JS numbers. `fileRef = slot << 24 | fileId`. Cancel = `disconnect()`.
+- `connect` with `{ kind: 'plain' }` binds both sockets to the Wi-Fi interface (needed on the camera AP).
+- `download(..., chunkSize?)`: optional chunk size in bytes, default 4 MiB (smartphone mode passes 512 KiB).
+
+BLE and camera AP (same module, docs/BLE.md):
+
+```ts
+type BleCamera = { id: string; name: string; rssi: number; pairing: boolean };
+bleScan(seconds: number): Promise<BleCamera[]>;      // company id 0x012D, device type camera
+blePair(id: string): Promise<{ id: string; name: string }>; // connect + pairing gate (system dialog), keeps the link
+startCameraWifi(id: string): Promise<{ ssid: string; password: string }>; // CC08/CC09/CC06/CC07, 45 s timeout
+joinCameraWifi(ssid: string, password: string): Promise<string>; // NEHotspotConfiguration, waits for SSID + gateway, returns gateway IPv4
+leaveCameraWifi(ssid: string): Promise<void>;        // removeConfiguration
+gpsStart(id: string): Promise<void>;                 // native, survives background and relaunch (state restoration)
+gpsStop(): Promise<void>;
+gpsStatus(): Promise<{ enabled: boolean; connected: boolean; lastSentAt: number | null; cameraEnabled: boolean | null; permission: 'unknown' | 'denied' | 'whenInUse' | 'always' }>;
+// events: onBle { id, connected }, onGps { connected, lastSentAt, error? }
+```
+- Errors: `ERR_BLE_OFF` (Bluetooth off/unauthorized), `ERR_BLE_TIMEOUT`, `ERR_BLE_PAIRING`, `ERR_WIFI_START`, `ERR_WIFI_JOIN`.
+- GPS runs fully native (CLLocationManager + CoreBluetooth); the peripheral id and enabled flag persist in UserDefaults so it resumes without JS.
+
+### TS layer (`src/features/camera`)
+
+```ts
+type CameraFile = { fileId: number; path: string; name: string; folder: string; format: number; kind?: PhotoKind; size: number; modified: number };
+type CameraContent = { contentId: number; createdUtc: number; files: CameraFile[] };
+
+openSession(mode: 'pcRemote' | 'smartphone'): Promise<{ model: string; serial: string }>; // PTPIP.md §3 per mode
+connectCamera(): Promise<{ model: string; serial: string }>;  // home network first (pcRemote to settings.camera.host, 5 s), else camera Wi-Fi (BLE wifi start → join → plain connect)
+connectedMode(): 'smartphone' | 'pcRemote' | null;           // mode of the open connection
+closeCamera(): Promise<void>;                                 // smartphone: leave transfer, end direct connection, leave Wi-Fi
+listContents(): Promise<CameraContent[]>;                     // 0x923B first, 0x923C only if n > 0, cursor must advance
+thumbnail(c: CameraContent, f: CameraFile): Promise<string>;  // 0x923E type 1, cached file:// uri
+```
+
+- Home first: tried when `host` is set and the phone is on Wi-Fi (always when there is no `bleId`). Only `ERR_TIMEOUT`/`ERR_IO` fall back to camera Wi-Fi; `ERR_HOSTKEY`/`ERR_AUTH` are thrown. `settings.camera.mode` is only the mode last set up.
+- While on the camera Wi-Fi, `immich.wifiOnly` pauses uploads (iOS would route them over cellular); leaving it kicks the queue.
+
+Wi-Fi import entries: `folder` = parent directory from `path` (e.g. `100MSDCF`), `mtime` = `modified`, `fetch(dest)` = `download(...)`. Without `importRaw`, `.ARW` files are left out before planning.
+
+## 8. Design tokens (`src/design/tokens.ts`)
 
 ```ts
 export const color = {
