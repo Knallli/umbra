@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "expo": { "type": "http", "url": "https://mcp.expo.dev/mcp" },
+    "XcodeBuildMCP": { "command": "npx", "args": ["-y", "xcodebuildmcp@latest", "mcp"] }
+  }
+}

@@ -8,6 +8,9 @@
       ],
       "@/assets/*": [
         "./assets/*"
+      ],
+      "image-engine": [
+        "./modules/image-engine"
       ]
     }
   },
