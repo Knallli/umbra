@@ -20,6 +20,8 @@ enum Source {
 
   /// Decodes with orientation applied. `maxDimension` lets RAW decode at reduced size.
   static func decode(_ url: URL, maxDimension: Double? = nil) throws -> CIImage {
+    // CIRAWFilter opens a missing file fine and only fails at outputImage, which reads like a decoder problem
+    guard FileManager.default.fileExists(atPath: url.path) else { throw DecodeException("File missing: \(url.lastPathComponent)") }
     if isRaw(url) {
       guard let raw = CIRAWFilter(imageURL: url) else {
         throw DecodeException("Cannot open RAW file \(url.lastPathComponent)")
