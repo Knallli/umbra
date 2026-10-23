@@ -9,16 +9,16 @@ export function Icon({ name, size = 22, tint = color.textSecondary }: { name: SF
 
 /** 44x44 hit target icon button. `label` is the German VoiceOver label. */
 export function IconButton({
-  name, label, onPress, tint, disabled, style, onPressIn, onPressOut,
+  name, label, onPress, tint, disabled, selected, style, onPressIn, onPressOut,
 }: {
-  name: SFSymbol; label: string; onPress?: () => void; tint?: string; disabled?: boolean;
+  name: SFSymbol; label: string; onPress?: () => void; tint?: string; disabled?: boolean; selected?: boolean;
   style?: StyleProp<ViewStyle>; onPressIn?: () => void; onPressOut?: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled: !!disabled }}
+      accessibilityState={{ disabled: !!disabled, selected }}
       disabled={disabled}
       onPress={onPress}
       onPressIn={onPressIn}

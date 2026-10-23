@@ -36,7 +36,7 @@ export function assetToPhoto(a: ImmichSearchAsset, sessionId: string, thumbUri: 
   };
 }
 
-let running: Promise<{ added: number }> | null = null;
+let running: ReturnType<typeof sync> | null = null;
 
 /** Adds the camera's Immich photos Umbra does not have yet (thumbnail only). Single-flight. */
 export function syncImmichLibrary() {
@@ -44,9 +44,10 @@ export function syncImmichLibrary() {
   return running;
 }
 
-async function sync(): Promise<{ added: number }> {
+async function sync(): Promise<{ added: number; skipped?: 'noUrl' | NonNullable<Awaited<ReturnType<typeof skipReason>>> }> {
   const { immich } = await getSettings();
-  if (immich.mode === 'off' || !immich.url || (await skipReason())) return { added: 0 };
+  const skipped = immich.url ? await skipReason() : 'noUrl';
+  if (skipped) return { added: 0, skipped };
   await dropImmichDuplicates();
   const client = await getClient();
   const assets = await client.search({ model: CAMERA_MODEL, withExif: true });

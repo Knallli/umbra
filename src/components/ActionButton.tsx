@@ -16,7 +16,7 @@ export function ActionButton({ icon, label, onPress, danger, disabled }: { icon:
       style={({ pressed }) => ({ flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', gap: space.xxs, opacity: pressed ? 0.6 : 1 })}
     >
       <Icon name={icon} tint={tint} />
-      <Text style={[type.caption, { color: tint }]} numberOfLines={1}>
+      <Text style={[type.caption, { color: tint }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
         {label}
       </Text>
     </Pressable>

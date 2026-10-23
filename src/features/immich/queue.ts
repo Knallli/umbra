@@ -126,8 +126,8 @@ export async function skipReason(): Promise<Skip | undefined> {
   const { immich } = await getSettings();
   if (immich.mode === 'off') return 'off';
   const net = await getNetworkStateAsync();
-  if (!net.isConnected || net.isInternetReachable === false) return 'offline';
-  if (immich.wifiOnly && (onCameraWifi || (net.type !== NetworkStateType.WIFI && net.type !== NetworkStateType.ETHERNET))) return 'wifi';
+  if (onCameraWifi || !net.isConnected || net.isInternetReachable === false) return 'offline';
+  if (immich.wifiOnly && net.type !== NetworkStateType.WIFI && net.type !== NetworkStateType.ETHERNET) return 'wifi';
 }
 
 async function run() {

@@ -42,7 +42,7 @@ export function PhotoCell({
       <View style={styles.bottom} pointerEvents="none">
         {item.hasRaw ? <RawBadge /> : <View />}
         <View style={styles.marks}>
-          {item.rating > 0 && <Text style={styles.rating}>{`${item.rating}★`}</Text>}
+          {item.rating > 0 && <Text style={styles.rating} maxFontSizeMultiplier={1.3}>{`${item.rating}★`}</Text>}
           {item.flag === 'pick' && <Icon name="flag.fill" size={12} tint={color.accent} />}
           {item.flag === 'reject' && <Icon name="xmark" size={12} tint={color.danger} />}
         </View>

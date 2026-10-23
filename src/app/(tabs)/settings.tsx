@@ -1,5 +1,5 @@
 import { Button, Form, Host, LabeledContent, Picker, SecureField, Section, Slider, Text, TextField, Toggle, useNativeState } from '@expo/ui/swift-ui';
-import { autocorrectionDisabled, background, disabled, foregroundStyle, keyboardType, listRowBackground, pickerStyle, scrollContentBackground, tag, textInputAutocapitalization } from '@expo/ui/swift-ui/modifiers';
+import { accessibilityLabel, accessibilityValue, autocorrectionDisabled, background, disabled, foregroundStyle, keyboardType, listRowBackground, pickerStyle, scrollContentBackground, tag, textInputAutocapitalization } from '@expo/ui/swift-ui/modifiers';
 import { gpsStop } from 'camera-link';
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
@@ -26,6 +26,13 @@ const formats = [{ value: 'jpeg', label: 'JPEG' }, { value: 'heif', label: 'HEIF
 const modes = (['off', 'manual', 'auto'] as const).map((value) => ({ value, label: de.settings.modes[value] }));
 const albumKinds = (['none', 'fixed', 'perSession'] as const).map((value) => ({ value, label: de.settings.albumKinds[value] }));
 
+function commitQuota(draft: { current: string | null }) {
+  const t = draft.current;
+  draft.current = null;
+  const gb = Number(t?.replace(',', '.'));
+  if (t?.trim() && Number.isFinite(gb) && gb >= 0) void useSettings.getState().update({ immich: { localQuotaGb: gb } });
+}
+
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const { settings, update } = useSettings();
@@ -47,6 +54,9 @@ export default function SettingsScreen() {
   const photosAlbum = useNativeState(settings.photosAlbumName);
   const fixedAlbum = useNativeState(immich.album.kind === 'fixed' ? immich.album.name : '');
   const quota = useNativeState(String(immich.localQuotaGb));
+  // Committed on blur: per keystroke, "20" -> "2" -> "50" would offload down to 2 GB mid-edit.
+  const quotaDraft = useRef<string | null>(null);
+  useEffect(() => () => commitQuota(quotaDraft), []); // leaving the tab without blurring
 
   useEffect(() => {
     void getApiKey().then((k) => setHasKey(!!k));
@@ -65,13 +75,15 @@ export default function SettingsScreen() {
   const runSync = async () => {
     setSync({ kind: 'info', text: de.settings.syncing });
     try {
-      setSync({ kind: 'ok', text: de.settings.syncDone((await syncImmichLibrary()).added) });
+      const r = await syncImmichLibrary();
+      setSync(r.skipped ? { kind: 'info', text: de.settings.skipped[r.skipped] } : { kind: 'ok', text: de.settings.syncDone(r.added) });
     } catch (e) {
       setSync({ kind: 'error', text: de.settings.syncFail(String(e instanceof Error ? e.message : e)) });
     }
   };
 
   const runTest = async () => {
+    if (!normalizeBaseUrl(immich.url)) return setTest({ kind: 'error', text: de.settings.skipped.noUrl }); // fetch would resolve a relative URL
     let note = '';
     setTesting(true);
     setTest(null);
@@ -138,7 +150,7 @@ export default function SettingsScreen() {
 
   return (
     <View style={styles.screen}>
-      <RNText style={[styles.title, { paddingTop: insets.top + space.xs }]} accessibilityRole="header">
+      <RNText style={[styles.title, { paddingTop: insets.top + space.xs }]} accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit>
         {de.settings.title}
       </RNText>
       <Host style={{ flex: 1 }} colorScheme="dark" seedColor={color.accent} useViewportSizeMeasurement>
@@ -189,7 +201,7 @@ export default function SettingsScreen() {
                 setQuality(v);
               }}
               onEditingChanged={(editing) => !editing && void update({ exportQuality: qualityRef.current })}
-             
+              modifiers={[accessibilityLabel(de.settings.quality), accessibilityValue(`${formatNumber(Math.round(quality * 100), 0)} %`)]}
             />
           </Section>
 
@@ -213,7 +225,7 @@ export default function SettingsScreen() {
             {test && <Text modifiers={[foregroundStyle(statusColor(test))]}>{test.text}</Text>}
             <Button label={de.settings.syncLibrary} onPress={() => void runSync()} />
             {sync && <Text modifiers={[foregroundStyle(statusColor(sync))]}>{sync.text}</Text>}
-            <Picker label={de.settings.uploadMode} selection={immich.mode} modifiers={[pickerStyle('segmented')]} onSelectionChange={(v: 'off' | 'manual' | 'auto') => void update({ immich: { mode: v } })}>
+            <Picker label={de.settings.uploadMode} selection={immich.mode} modifiers={[pickerStyle('segmented'), accessibilityLabel(de.settings.uploadMode)]} onSelectionChange={(v: 'off' | 'manual' | 'auto') => void update({ immich: { mode: v } })}>
               {modes.map((m) => (
                 <Text key={m.value} modifiers={[tag(m.value)]}>{m.label}</Text>
               ))}
@@ -234,10 +246,8 @@ export default function SettingsScreen() {
               <LabeledContent label={de.settings.quota}>
                 <TextField
                   text={quota}
-                  onTextChange={(t) => {
-                    const gb = Number(t.replace(',', '.'));
-                    if (t.trim() && Number.isFinite(gb) && gb >= 0) void update({ immich: { localQuotaGb: gb } });
-                  }}
+                  onTextChange={(t) => (quotaDraft.current = t)}
+                  onFocusChange={(focused) => !focused && commitQuota(quotaDraft)}
                   modifiers={[keyboardType('decimal-pad')]}
                 />
               </LabeledContent>

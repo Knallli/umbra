@@ -85,7 +85,7 @@ export default function ImportScreen() {
       contentContainerStyle={[styles.content, { paddingTop: insets.top + space.xs, paddingBottom: insets.bottom + space.lg }]}
       contentInsetAdjustmentBehavior="never"
     >
-      <Text style={styles.title} accessibilityRole="header">
+      <Text style={styles.title} accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit>
         {de.import.title}
       </Text>
 

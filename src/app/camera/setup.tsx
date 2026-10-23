@@ -128,7 +128,7 @@ export default function CameraSetup() {
           </View>
         ) : (
           <>
-            <Segmented options={modeOptions} value={mode} onChange={setMode} label={de.camera.modeLabel} />
+            <Segmented options={modeOptions} value={mode} onChange={(m) => { setMode(m); setError(''); }} label={de.camera.modeLabel} />
             {mode === 'smartphone' ? (
               <>
                 <Steps steps={de.camera.smartphoneSteps} />

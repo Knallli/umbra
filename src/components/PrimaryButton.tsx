@@ -29,6 +29,7 @@ export function PrimaryButton({
         <ActivityIndicator color={variant === 'primary' ? color.onAccent : color.text} />
       ) : (
         <Text
+          maxFontSizeMultiplier={variant === 'ghost' ? 1.3 : undefined} // ghost = bar button; iOS caps those too
           style={[
             type.body,
             { fontWeight: '600' },

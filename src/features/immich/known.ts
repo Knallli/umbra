@@ -1,4 +1,5 @@
 import { SAME_FILE_WINDOW as WINDOW, type SourceEntry } from '@/features/import/plan';
+import { hiddenImmichIds } from '@/features/library/repo';
 import { getClient } from './client';
 import { CAMERA_MODEL } from './library';
 import { skipReason } from './queue';
@@ -32,7 +33,8 @@ export async function withoutImmichCopies(entries: SourceEntry[]): Promise<{ ent
       { model: CAMERA_MODEL, withExif: true, takenAfter: new Date(Math.min(...times) - WINDOW).toISOString(), takenBefore: new Date(Math.max(...times) + WINDOW).toISOString() },
       controller.signal,
     );
-    const known = inImmich(entries, assets);
+    const hidden = await hiddenImmichIds(); // deleted in Umbra: re-importing must bring it back
+    const known = inImmich(entries, assets.filter((a) => !a.isTrashed && !hidden.has(a.id)));
     return { entries: entries.filter((e) => !known.has(e)), known: known.size };
   } catch (e) {
     console.warn('Immich pre-check skipped', e);

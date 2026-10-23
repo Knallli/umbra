@@ -3,7 +3,8 @@ import { createClient, normalizeBaseUrl } from './client';
 import { getSettings } from '@/features/settings/settings';
 import { getDb } from '@/lib/db';
 import { hexToBase64, offloadEligible, offloadOriginal, pin, unpin } from './offload';
-import { afterFailure, backoffMs, MAX_ATTEMPTS } from './queue';
+import { getNetworkStateAsync } from 'expo-network';
+import { afterFailure, backoffMs, MAX_ATTEMPTS, setCameraWifi, skipReason } from './queue';
 
 const mockDelete = jest.fn();
 const mockDigest = jest.fn();
@@ -134,5 +135,15 @@ describe('queue backoff', () => {
     expect(afterFailure(MAX_ATTEMPTS - 2, 0).status).toBe('pending');
     expect(afterFailure(MAX_ATTEMPTS - 1, 0)).toMatchObject({ status: 'failed', attempts: MAX_ATTEMPTS });
     expect(afterFailure(0, 0).nextAttemptAt).toBe(new Date(30_000).toISOString());
+  });
+});
+
+describe('skipReason', () => {
+  it('pauses on the camera Wi-Fi even when Wi-Fi only is off', async () => {
+    (getSettings as jest.Mock).mockResolvedValue({ immich: { mode: 'auto', wifiOnly: false } });
+    jest.mocked(getNetworkStateAsync).mockResolvedValue({ isConnected: true, isInternetReachable: null, type: 'WIFI' } as never);
+    expect(await skipReason()).toBeUndefined();
+    setCameraWifi(true);
+    expect(await skipReason()).toBe('offline');
   });
 });

@@ -285,7 +285,7 @@ function Editor({ cover, srcUri }: Source) {
             {tool === 'looks' && <LooksPanel recipe={recipe} dispatch={dispatch} />}
           </ScrollView>
         )}
-        <View style={styles.tabs}>
+        <View style={styles.tabs} accessibilityRole="tablist">
           {TOOLS.map((t) => {
             const on = t.id === tool;
             return (

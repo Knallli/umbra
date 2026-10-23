@@ -14,6 +14,7 @@ export function Rating({ value, onChange }: { value: number; onChange: (n: numbe
           name={n <= value ? 'star.fill' : 'star'}
           tint={n <= value ? color.text : color.textSecondary}
           label={de.photo.setRating(n)}
+          selected={n === value}
           onPress={() => {
             void Haptics.selectionAsync();
             onChange(n === value ? 0 : n);

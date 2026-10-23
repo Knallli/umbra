@@ -160,7 +160,7 @@ export default function LibraryScreen() {
     <View style={styles.screen}>
       <View style={[styles.header, { paddingTop: insets.top + space.xs }]}>
         <View style={styles.titleRow}>
-          <Text style={styles.title} accessibilityRole="header">
+          <Text style={styles.title} accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit>
             {de.library.title}
           </Text>
           <PrimaryButton variant="ghost" label={selecting ? de.library.selectDone : de.library.select} onPress={selecting ? stopSelecting : () => setSelecting(true)} />
@@ -255,7 +255,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   header: { paddingHorizontal: space.md, paddingBottom: space.xs, gap: space.xs },
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  title: { ...type.largeTitle, color: color.text },
+  title: { ...type.largeTitle, color: color.text, flexShrink: 1 },
   filterRow: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
   menuHost: { minWidth: 44, minHeight: 44 },
   dayHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xs, backgroundColor: color.bg },
