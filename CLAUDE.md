@@ -23,6 +23,7 @@ Follow Expo's development-build flow. Test on Simon's real iPhone ("iPhone von S
    bunx expo run:ios --device 00008150-000E4CA83A87801C   # local, Debug + expo-dev-client
    bunx eas-cli build --profile development --platform ios  # cloud alternative
    ```
+   CocoaPods needs `LANG=en_US.UTF-8` in non-interactive shells. If the install hangs at "Connecting to", install the built app with `xcrun devicectl device install app --device <UDID> <path>/Debug-iphoneos/Umbra.app`.
 2. **Daily loop: JS changes only, no rebuild.** Start Metro with the Expo MCP local capabilities. The dev client on the phone (same Wi-Fi) connects and Fast Refresh applies changes:
    ```bash
    EXPO_UNSTABLE_MCP_SERVER=1 bun expo start
