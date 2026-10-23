@@ -43,6 +43,7 @@
     "eas-cli": "^25.3.0",
     "eslint": "^9.0.0",
     "eslint-config-expo": "~58.0.4",
+    "expo-mcp": "~0.2.1",
     "jest": "^30.5.2",
     "jest-expo": "^58.0.12",
     "prettier": "^3.9.10",
