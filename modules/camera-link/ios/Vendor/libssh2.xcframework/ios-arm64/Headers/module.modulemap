@@ -1,0 +1,4 @@
+module CLibSSH2 {
+  header "libssh2.h"
+  export *
+}

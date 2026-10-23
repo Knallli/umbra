@@ -1,6 +1,6 @@
 import { Directory, File } from 'expo-file-system';
 import type { PhotoKind } from '@/lib/db';
-import type { Candidate } from './plan';
+import type { Candidate, SourceEntry } from './plan';
 
 export type ScanEntry = Candidate & { file: File };
 
@@ -30,3 +30,9 @@ export function scanDirectory(dir: Directory, depth = 0): ScanEntry[] {
   }
   return out;
 }
+
+/** USB adapter: the picked card directory as an import source. */
+export const usbSource = (dir: Directory): { label: string; entries: SourceEntry[] } => ({
+  label: dir.name || 'card',
+  entries: scanDirectory(dir).map((e) => ({ ...e, fetch: async (dest: File) => e.file.copy(dest) })),
+});

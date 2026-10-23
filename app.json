@@ -12,10 +12,22 @@
       "supportsTablet": false,
       "icon": "./assets/images/icon.png",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSLocalNetworkUsageDescription": "Umbra verbindet sich über das lokale Netzwerk mit deiner Kamera, um Fotos zu übertragen.",
+        "NSBluetoothAlwaysUsageDescription": "Umbra verbindet sich per Bluetooth mit deiner Kamera, um WLAN zu starten und Standortdaten zu senden.",
+        "NSLocationWhenInUseUsageDescription": "Umbra sendet deinen Standort an die Kamera, damit Fotos GPS-Daten erhalten.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Damit Fotos auch bei ausgeschaltetem Bildschirm GPS-Daten erhalten, sendet Umbra deinen Standort im Hintergrund an die Kamera.",
+        "UIBackgroundModes": [
+          "bluetooth-central",
+          "location"
+        ]
       },
       "deploymentTarget": "18.0",
-      "appleTeamId": "Y672X6ZHBP"
+      "appleTeamId": "Y672X6ZHBP",
+      "entitlements": {
+        "com.apple.developer.networking.HotspotConfiguration": true,
+        "com.apple.developer.networking.wifi-info": true
+      }
     },
     "plugins": [
       "expo-router",

@@ -31,13 +31,13 @@ iPhone only, iOS 18+, German UI only, TestFlight distribution, no paywall, no te
 | Editor | Auto-Enhance (on-device), light and color, crop and straighten, tone curve, HSL, presets/looks |
 | Batch | Apply preset, batch export |
 | Export | JPEG, HEIF, original RAW; share sheet; setting "Also save to Photos" |
+| Wi-Fi import (primary) | Pair with the a6700 over SSH (Access Authentication), BLE-assisted connection setup, import all new or pick from a card browser, RAW optional; USB-C mass storage as fallback (docs/PTPIP.md) |
+| GPS | Push the iPhone location to the camera over BLE so photos are geotagged |
 | Immich | API-key auth; upload originals on import and edits on save; modes off/manual/auto; Wi-Fi only toggle; album setting none/fixed/per session; optional "offload originals" (local delete only after server checksum verification, rehydrate on demand) |
 
 ## Later
-- Wi-Fi PTP/IP transfer (docs/PTPIP.md)
 - Remote shutter and live view
 - Remote camera settings
-- GPS to camera over BLE
 - Background auto-import
 - AI retouching: skin retouch, background blur/remove, eyes/teeth
 

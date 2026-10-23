@@ -4,13 +4,14 @@ import { color, radius, space, type } from '@/design/tokens';
 type Variant = 'primary' | 'secondary' | 'ghost';
 
 export function PrimaryButton({
-  label, onPress, variant = 'primary', disabled, busy, danger, flex,
+  label, onPress, variant = 'primary', disabled, busy, danger, flex, testID,
 }: {
-  label: string; onPress?: () => void; variant?: Variant; disabled?: boolean; busy?: boolean; danger?: boolean; flex?: boolean;
+  label: string; onPress?: () => void; variant?: Variant; disabled?: boolean; busy?: boolean; danger?: boolean; flex?: boolean; testID?: string;
 }) {
   const off = disabled || busy;
   return (
     <Pressable
+      testID={testID}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: !!off, busy: !!busy }}

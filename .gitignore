@@ -42,3 +42,6 @@ example
 /ios
 /android
 
+
+# local dev tools (WebDriverAgent etc.)
+.tools/

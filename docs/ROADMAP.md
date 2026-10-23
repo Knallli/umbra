@@ -22,9 +22,16 @@ Exit:
 - Edit, export and Immich upload round trip verified against a real server; offload refuses on checksum mismatch (tested).
 - TestFlight build installed and used for one real shoot without data loss.
 
-## M2: Wi-Fi and remote
-Per docs/PTPIP.md and ADR 0001.
-- PTP/IP client connects to the a6700, lists and downloads files.
+## M1.5: Wi-Fi import (primary path)
+Per docs/PTPIP.md, ADR 0001 and ADR 0006.
+- Pair with the a6700 over SSH (Access Authentication), confirm the fingerprint.
+- Import all new photos, or pick from a thumbnail browser of the card; RAW optional.
+- Same pipeline as USB (de-dupe across both sources, pairing, Photos, Immich).
+
+Exit: a full card imports over home Wi-Fi and over the camera access point; re-import over USB yields zero duplicates.
+
+## M2: Remote
+Per docs/PTPIP.md §7.
 - Remote shutter with live view; basic remote settings (ISO, aperture, shutter, EV).
 - Optional GPS push to camera over BLE.
 

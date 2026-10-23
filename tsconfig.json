@@ -11,6 +11,9 @@
       ],
       "image-engine": [
         "./modules/image-engine"
+      ],
+      "camera-link": [
+        "./modules/camera-link"
       ]
     }
   },
@@ -19,5 +22,9 @@
     "**/*.tsx",
     ".expo/types/**/*.ts",
     "expo-env.d.ts"
+  ],
+  "exclude": [
+    "scripts",
+    ".tools"
   ]
 }
