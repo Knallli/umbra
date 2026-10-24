@@ -32,8 +32,8 @@ export function ModelSheet({ id, visible, onClose, onReady }: { id: string; visi
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
       <View style={styles.root} testID="model-sheet">
         <Icon name="sparkles" size={40} tint={color.accent} />
-        <Text style={[type.title, styles.center]}>{de.editor.masks.model.title}</Text>
-        <Text style={[type.callout, styles.body]}>{de.editor.masks.model.body(formatMb(total))}</Text>
+        <Text style={[type.title, styles.center]}>{de.editor.model.titles[id]}</Text>
+        <Text style={[type.callout, styles.body]}>{de.editor.model.bodies[id](formatMb(total))}</Text>
 
         {downloading && (
           <View style={styles.progress} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: Math.round(fraction * 100) }}>
@@ -41,21 +41,21 @@ export function ModelSheet({ id, visible, onClose, onReady }: { id: string; visi
               <Animated.View style={[styles.fill, bar]} />
             </View>
             <Text style={[type.value, styles.body]} testID="model-progress">
-              {fraction >= 1 ? de.editor.masks.model.preparing : de.editor.masks.model.progress(formatMb(entry.written), formatMb(total))}
+              {fraction >= 1 ? de.editor.model.preparing : de.editor.model.progress(formatMb(entry.written), formatMb(total))}
             </Text>
           </View>
         )}
-        {entry?.phase === 'error' && <Text style={[type.callout, styles.error]}>{de.editor.masks.model.failed} {entry.error}</Text>}
+        {entry?.phase === 'error' && <Text style={[type.callout, styles.error]}>{de.editor.model.failed} {entry.error}</Text>}
 
         <View style={styles.actions}>
           {downloading ? (
-            <PrimaryButton testID="model-cancel" variant="secondary" label={de.editor.masks.model.cancel} onPress={() => cancel(id)} flex />
+            <PrimaryButton testID="model-cancel" variant="secondary" label={de.editor.model.cancel} onPress={() => cancel(id)} flex />
           ) : (
             <>
-              <PrimaryButton testID="model-close" variant="secondary" label={de.editor.masks.model.cancel} onPress={close} flex />
+              <PrimaryButton testID="model-close" variant="secondary" label={de.editor.model.cancel} onPress={close} flex />
               <PrimaryButton
                 testID="model-download"
-                label={entry?.phase === 'error' ? de.editor.masks.model.retry : de.editor.masks.model.download}
+                label={entry?.phase === 'error' ? de.editor.model.retry : de.editor.model.download}
                 onPress={() => void download(id)}
                 flex
               />

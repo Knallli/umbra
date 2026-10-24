@@ -53,4 +53,5 @@ export const useModels = create<Store>((set, get) => {
 });
 
 export const SAM_ID = 'sam2.1-tiny';
+export const DEPTH_ID = 'depth-anything-v2-small';
 export const formatMb = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`;

@@ -67,6 +67,17 @@ struct MaskValue: Record {
   @Field var adjust: MaskAdjustValue = MaskAdjustValue()
 }
 
+struct PointValue: Record {
+  @Field var x: Double = 0
+  @Field var y: Double = 0
+}
+
+struct LensBlurValue: Record {
+  @Field var amount: Double = 0
+  @Field var range: Double = 50
+  @Field var focus: PointValue? // nil = auto
+}
+
 struct SubjectOptions: Record {
   @Field var maxDimension: Double?
 }
@@ -96,6 +107,7 @@ struct RecipeValue: Record {
   @Field var grading: GradingValue = GradingValue()
   @Field var subject: SubjectValue?
   @Field var masks: [MaskValue] = []
+  @Field var lensBlur: LensBlurValue?
   @Field var crop: CropValue?
 }
 

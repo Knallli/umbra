@@ -42,13 +42,16 @@ export type Recipe = {
   grading: { shadows: GradeWheel; midtones: GradeWheel; highlights: GradeWheel; balance: number }; // balance -100..100
   subject: { fg: MaskAdjust; bg: MaskAdjust & { blur: number } } | null; // local edits on the detected subject / background, blur 0..100
   masks?: Mask[];      // tap-to-select masks, applied in order after `subject`; absent in recipes stored before them = none
+  lensBlur?: { amount: number; range: number; focus: { x: number; y: number } | null } | null; // depth-based lens blur (ADR 0011), absent = none
+  // amount 0..100 (100 = blur radius 2.5 % of the short side), range 0..100 (sharp depth band around the focus),
+  // focus normalized 0..1, top-left origin, relative to the uncropped image; null = auto (subject, else nearest 10 % of the frame)
   crop: { x: number; y: number; w: number; h: number; angle: number; aspect: Aspect } | null;
   // x,y,w,h normalized 0..1 relative to the straightened image; angle in degrees -45..45
 };
 ```
 
 Exports: `NEUTRAL_RECIPE`, `NEUTRAL_MASK`, `SLIDER_RANGE`, `SLIDER_KEYS`, `isNeutral(r)`, `mergeRecipe(base, partial)`, `clampRecipe(r)`.
-`clampRecipe` normalises `masks` (drops entries without id or positive prompt and duplicate ids, caps 8 masks / 12 prompts, clamps coordinates and sliders). A preset applies everything except `crop` and `masks` (masks are specific to one photo); `isNeutral` is false while masks exist.
+`clampRecipe` normalises `masks` (drops entries without id or positive prompt and duplicate ids, caps 8 masks / 12 prompts, clamps coordinates and sliders). `clampRecipe` clamps `lensBlur` (invalid focus = null; absent stays absent). A preset applies everything except `crop`, `masks` and `lensBlur` (specific to one photo); `isNeutral` is false while masks exist or `lensBlur.amount > 0`.
 
 ## 2. Native module `image-engine` (`modules/image-engine`)
 
@@ -133,6 +136,7 @@ type PhotoMetadata = {
   4. Colour: HSL cube → grading cube (3 wheels, luminance-weighted, `balance` shifts the split) → vibrance → saturation. Cubes are defined in Display P3 and extrapolate, so wide-gamut and HDR values are not clipped.
   5. Subject: if `subject` is set and a mask exists, the image is adjusted twice (fg, bg incl. blur) and blended with the feathered mask. No mask = skipped.
   5b. Masks: for each `recipe.masks` entry with a non-neutral `adjust`, the mask is computed from its prompts (cache key source + mtime + prompts), upsampled from SAM's 256 px logits (bilinear, so edges keep sub-pixel position), inverted, feathered (Gaussian, `feather` 100 = 2 % of the short side) and used to blend the locally adjusted image over the image. Masks whose model is not downloaded are skipped (preview == export either way).
+  5c. Lens blur: if `lensBlur.amount > 0` and the depth model is downloaded, Depth Anything V2 Small runs once per source + mtime on the uncropped image (518 x 392, frame squeezed; cached, last 2) and its output is normalized per image to 0..1 (1 = near). The depth is upsampled to the working size and edge-refined with a cross-guided filter (guide = image luma, radius 1 % of the short side), then `w = clamp((|d - d_focus| - band) / 0.1, 0, 1)` with `band = range / 100 * 0.35` drives a `CIMaskedVariableBlur` of radius `amount / 100 * 0.025 * ref`. `d_focus` = median of the 5 x 5 depth neighbourhood at `focus`, or for auto the median depth inside the Vision subject, else the 90th percentile. Model missing = skipped (preview == export either way). No JS function: depth is computed lazily on the render queue.
   6. Straighten + crop → vignette → sharpen → grain → resize → encode. Radii (clarity, sharpen, grain, blur) scale with the image size so preview and export match.
   Metadata (EXIF, GPS) is copied into the output, orientation reset to up.
 - HDR export (`hdr: true`, HEIF, RAW source): the recipe is rendered twice (decoder `extendedDynamicRangeAmount` 0 for the SDR base, 1 for the HDR image) and written with `CIContext.writeHEIFRepresentation(…, options: [.hdrImage: hdr])`, which stores an ISO gain map. See `docs/adr/0008-metal-preview-hdr-guided-filter.md`.
@@ -214,7 +218,7 @@ Secrets: SecureStore keys `immich.apiKey`, `camera.user`, `camera.password`.
 
 ## 4b. On-device models (ADR 0010)
 
-Not a setting: `Application Support/image-engine-models/<id>/` (excluded from the iCloud backup) holds `compiled/<package>.mlmodelc` and a `ready` marker with the manifest version. Settings → Import & Speicher → "KI-Modelle" lists each model with its size and a delete button. Models: `sam2.1-tiny` (80 MB, masks), `depth-anything-v2-small` (50 MB, reserved, no feature yet).
+Not a setting: `Application Support/image-engine-models/<id>/` (excluded from the iCloud backup) holds `compiled/<package>.mlmodelc` and a `ready` marker with the manifest version. Settings → Import & Speicher → "KI-Modelle" lists each model with its size and a delete button. Models: `sam2.1-tiny` (80 MB, masks), `depth-anything-v2-small` (50 MB, lens blur, ADR 0011).
 
 ## 5. Immich
 

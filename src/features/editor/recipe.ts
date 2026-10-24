@@ -10,6 +10,8 @@ export type Subject = { fg: MaskAdjust; bg: MaskAdjust & { blur: number } };
 export type MaskPrompt = { x: number; y: number; positive: boolean }; // normalized, top-left, relative to the uncropped image
 /** A tap-to-select mask (SAM prompts) with its own adjustments. */
 export type Mask = { id: string; name: string; prompts: MaskPrompt[]; invert: boolean; feather: number; adjust: MaskAdjust };
+/** Depth-based lens blur (ADR 0011). `focus` is a normalized tap point (top-left, uncropped image); null = auto. */
+export type LensBlur = { amount: number; range: number; focus: { x: number; y: number } | null };
 export const MAX_MASKS = 8;
 export const MAX_PROMPTS = 12;
 
@@ -38,6 +40,7 @@ export type Recipe = {
   grading: Grading;
   subject: Subject | null;
   masks?: Mask[]; // absent in stored recipes from before tap-to-select masks = none
+  lensBlur?: LensBlur | null; // amount 0..100, range 0..100; absent in stored recipes from before it = none
   crop: Crop | null;
 };
 
@@ -113,6 +116,16 @@ function clampMasks(masks: unknown): Mask[] {
   return out;
 }
 
+function clampLensBlur(v: unknown): LensBlur | null {
+  const l = v as Partial<LensBlur> | null;
+  if (!l || typeof l !== 'object') return null;
+  const f = l.focus;
+  return {
+    amount: clamp(l.amount, 0, 100), range: clamp(l.range ?? 50, 0, 100),
+    focus: f && Number.isFinite(f.x) && Number.isFinite(f.y) ? { x: clamp(f.x, 0, 1), y: clamp(f.y, 0, 1) } : null,
+  };
+}
+
 /** Also upgrades stored version-1 recipes: missing fields become neutral. */
 export function clampRecipe(r: Recipe): Recipe {
   const hsl = {} as Recipe['hsl'];
@@ -136,6 +149,7 @@ export function clampRecipe(r: Recipe): Recipe {
     },
     subject: s ? { fg: clampMask(s.fg), bg: { ...clampMask(s.bg), blur: clamp(s.bg?.blur, 0, 100) } } : null,
     masks: clampMasks(r.masks),
+    ...(r.lensBlur !== undefined && { lensBlur: clampLensBlur(r.lensBlur) }),
     crop: c && {
       x: clamp(c.x, 0, 1 - cw), y: clamp(c.y, 0, 1 - ch), w: cw, h: ch,
       angle: clamp(c.angle, -45, 45),
@@ -161,13 +175,15 @@ export function isNeutral(r: Recipe): boolean {
     HSL_BANDS.every((b) => c.hsl[b].h === 0 && c.hsl[b].s === 0 && c.hsl[b].l === 0) &&
     (['shadows', 'midtones', 'highlights'] as const).every((w) => c.grading[w].sat === 0) &&
     c.subject === null &&
-    c.masks!.length === 0
+    c.masks!.length === 0 &&
+    !(c.lensBlur && c.lensBlur.amount > 0)
   );
 }
 
-/** A preset carries everything except the crop and the masks, which are specific to the photo. */
+/** A preset carries everything except the crop, the masks and the lens blur, which are specific to the photo. */
 export const applyPreset = (recipe: Recipe, preset: Recipe): Recipe => ({
   ...mergeRecipe(NEUTRAL_RECIPE, preset),
   crop: recipe.crop,
   masks: recipe.masks ?? [],
+  lensBlur: recipe.lensBlur,
 });

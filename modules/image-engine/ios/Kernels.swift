@@ -46,6 +46,22 @@ enum Kernels {
     return float4(blurred.rgb + (dot(orig.rgb, w) - dot(blurred.rgb, w)), orig.a);
   }
 
+  // Cross-guided filter (guide I, input p): pack the four moments, then a = cov(I,p) / (var(I) + eps), b = mean(p) - a * mean(I).
+  [[ stitchable ]] float4 ipPack(coreimage::sample_t i, coreimage::sample_t p) {
+    return float4(i.r, p.r, i.r * p.r, i.r * i.r);
+  }
+
+  [[ stitchable ]] float4 gfCoeffIP(coreimage::sample_t m, float eps) {
+    float a = (m.b - m.r * m.g) / (max(m.a - m.r * m.r, 0.0) + eps);
+    return float4(a, m.g - a * m.r, 0.0, 1.0);
+  }
+
+  // Lens blur weight: 0 inside the sharp band around the focus depth, ramping to 1.
+  [[ stitchable ]] float4 depthWeight(coreimage::sample_t d, float focus, float band, float ramp) {
+    float w = clamp((abs(d.r - focus) - band) / ramp, 0.0, 1.0);
+    return float4(w, w, w, 1.0);
+  }
+
   // x = any channel at 0, y = any channel at 1 (8-bit equivalents of the encoded image)
   [[ stitchable ]] float4 clipMask(coreimage::sample_t s) {
     float lo = min(s.r, min(s.g, s.b)), hi = max(s.r, max(s.g, s.b));
@@ -106,6 +122,35 @@ enum Kernels {
       abm = abm.transformed(by: CGAffineTransform(scaleX: full.width / se.width, y: full.height / se.height)).clampedToExtent().cropped(to: full)
     }
     let q = apply("gfApply", [g, abm], extent: full, fallback: g)
+    return q.transformed(by: CGAffineTransform(translationX: o.x, y: o.y))
+  }
+
+  /// Smooths `p` so it follows the edges of `guide` (both gray, same extent); same downsampling trick as above.
+  static func guided(_ p: CIImage, guide: CIImage, radius: Double, eps: Double) -> CIImage {
+    let e = p.extent
+    guard e.width >= 8, e.height >= 8, kernels["gfCoeffIP"] != nil else { return p }
+    let o = CGPoint(x: e.minX, y: e.minY)
+    let move = CGAffineTransform(translationX: -o.x, y: -o.y)
+    let g = guide.transformed(by: move), pp = p.transformed(by: move)
+    let full = g.extent
+    let s = max(1, (radius / 4).rounded(.down))
+    func down(_ img: CIImage) -> CIImage {
+      guard s > 1 else { return img }
+      let f = CIFilter.lanczosScaleTransform()
+      f.inputImage = img
+      f.scale = Float(1 / s)
+      f.aspectRatio = 1
+      return f.outputImage ?? img
+    }
+    let gs = down(g), ps = down(pp)
+    let r = max(1, radius / s)
+    let se = gs.extent
+    let m = box(apply("ipPack", [gs, ps], extent: se, fallback: gs), radius: r)
+    var abm = box(apply("gfCoeffIP", [m, Float(eps)], extent: se, fallback: m), radius: r)
+    if s > 1 {
+      abm = abm.transformed(by: CGAffineTransform(scaleX: full.width / se.width, y: full.height / se.height)).clampedToExtent().cropped(to: full)
+    }
+    let q = apply("gfApply", [g, abm], extent: full, fallback: pp)
     return q.transformed(by: CGAffineTransform(translationX: o.x, y: o.y))
   }
 }

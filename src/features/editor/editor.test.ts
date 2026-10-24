@@ -64,6 +64,22 @@ describe('recipe', () => {
     expect(applyPreset(photo, preset).masks).toEqual([mask]);
   });
 
+  it('lens blur: clamps, drops an invalid focus, stays absent when absent', () => {
+    const r = mergeRecipe(NEUTRAL_RECIPE, { lensBlur: { amount: 250, range: -5, focus: { x: 2, y: -1 } } });
+    expect(r.lensBlur).toEqual({ amount: 100, range: 0, focus: { x: 1, y: 0 } });
+    expect(clampRecipe({ ...NEUTRAL_RECIPE, lensBlur: { amount: 10, range: 40, focus: { x: NaN, y: 0.5 } } }).lensBlur?.focus).toBeNull();
+    expect('lensBlur' in clampRecipe(NEUTRAL_RECIPE)).toBe(false);
+    expect(clampRecipe({ ...NEUTRAL_RECIPE, lensBlur: null }).lensBlur).toBeNull();
+  });
+
+  it('lens blur makes a recipe non-neutral only while amount > 0; presets neither carry nor drop it', () => {
+    const on = mergeRecipe(NEUTRAL_RECIPE, { lensBlur: { amount: 1, range: 50, focus: null } });
+    expect(isNeutral(on)).toBe(false);
+    expect(isNeutral(mergeRecipe(on, { lensBlur: { amount: 0, range: 50, focus: { x: 0.5, y: 0.5 } } }))).toBe(true);
+    expect(applyPreset(NEUTRAL_RECIPE, on).lensBlur).toBeUndefined();
+    expect(applyPreset(on, NEUTRAL_RECIPE).lensBlur).toEqual(on.lensBlur);
+  });
+
   it('preset applies everything except crop', () => {
     const crop = { x: 0.1, y: 0.1, w: 0.5, h: 0.5, angle: 3, aspect: '1:1' as const };
     const photo = mergeRecipe(NEUTRAL_RECIPE, { crop, exposure: 2, saturation: 40 });

@@ -78,6 +78,7 @@ enum ModelStore {
     downloads[id]?.cancel()
     lock.lock(); loaded = loaded.filter { !$0.key.hasPrefix("\(id)/") }; lock.unlock()
     Masks.unloadAll()
+    Depth.unloadAll()
     let d = try dir(id)
     if FileManager.default.fileExists(atPath: d.path) { try FileManager.default.removeItem(at: d) }
   }
@@ -87,6 +88,7 @@ enum ModelStore {
   static func unloadAll() {
     lock.lock(); loaded = [:]; lock.unlock()
     Masks.unloadAll()
+    Depth.unloadAll()
   }
 
   /// Compiled model, loaded on first use. `.cpuAndNeuralEngine` on device; the simulator has no ANE.

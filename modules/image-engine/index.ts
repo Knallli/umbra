@@ -98,10 +98,17 @@ const NativeView = requireNativeView<ImageEngineViewProps>('ImageEngine');
 
 /** Live Metal preview of `recipe` over `src` (contain-fit); the same render path as `render()` without files. */
 export function ImageEngineView({ recipe, ...props }: ImageEngineViewProps) {
-  // Native records reject null for optional fields: leave crop/subject out instead.
-  const { crop, subject, ...rest } = recipe ?? ({} as Recipe);
-  const clean = recipe && { ...rest, ...(crop && { crop }), ...(subject && { subject }) };
-  return createElement(NativeView, { ...props, recipe: clean as unknown as Recipe | null });
+  return createElement(NativeView, { ...props, recipe: nativeRecipe(recipe) });
+}
+
+// Native records reject null for optional fields: leave crop/subject/lensBlur (and its focus) out.
+function nativeRecipe(recipe: Recipe | null): Recipe | null {
+  if (!recipe) return null;
+  const { crop, subject, lensBlur, ...rest } = recipe;
+  return {
+    ...rest, ...(crop && { crop }), ...(subject && { subject }),
+    ...(lensBlur && { lensBlur: { amount: lensBlur.amount, range: lensBlur.range, ...(lensBlur.focus && { focus: lensBlur.focus }) } }),
+  } as Recipe;
 }
 
 type ImageEngineNative = {
@@ -124,7 +131,7 @@ const native = requireNativeModule<ImageEngineNative>('ImageEngine');
 
 /** Renders `recipe` (or nothing if null) over the source and returns a file:// URI. */
 export function render(srcUri: string, recipe: Recipe | null, opts: RenderOptions): Promise<string> {
-  return native.render(srcUri, recipe, opts);
+  return native.render(srcUri, nativeRecipe(recipe), opts);
 }
 
 /** Suggested slider values (never crop); only non-neutral fields are present. */

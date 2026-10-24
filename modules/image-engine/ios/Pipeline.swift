@@ -145,6 +145,8 @@ enum Pipeline {
 
     if !r.masks.isEmpty { img = Masks.apply(r.masks, to: img, url: url) }
 
+    if let lb = r.lensBlur, lb.amount > 0 { img = Depth.apply(lb, to: img, url: url) }
+
     if let c = r.crop { img = geometry(c, img) }
     let cref = Double(min(img.extent.width, img.extent.height))
     img = Effects.vignette(img, amount: r.vignette)

@@ -32,5 +32,6 @@ export type Recipe = {
   grading: { shadows: GradeWheel; midtones: GradeWheel; highlights: GradeWheel; balance: number };
   subject: { fg: MaskAdjust; bg: MaskAdjust & { blur: number } } | null;
   masks?: Mask[];
+  lensBlur?: { amount: number; range: number; focus: { x: number; y: number } | null } | null;
   crop: { x: number; y: number; w: number; h: number; angle: number; aspect: Aspect } | null;
 };

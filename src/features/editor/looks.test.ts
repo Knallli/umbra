@@ -88,6 +88,7 @@ describe('tools', () => {
       grading: { shadows: { hue: 10, sat: 10 }, midtones: { hue: 0, sat: 0 }, highlights: { hue: 0, sat: 0 }, balance: 0 },
       subject: updateSubject(null, 'bg', 'blur', 30),
       masks: [{ id: 'a', name: 'A', prompts: [{ x: 0.5, y: 0.5, positive: true }], invert: false, feather: 0, adjust: { exposure: 1, contrast: 0, clarity: 0, saturation: 0, temperature: 0 } }],
+      lensBlur: { amount: 40, range: 50, focus: null },
       crop: { x: 0, y: 0, w: 0.5, h: 0.5, angle: 0, aspect: 'free' },
     });
     for (const { id } of TOOLS as { id: Tool }[]) {
