@@ -119,6 +119,8 @@ async function keysWhere(where: string): Promise<Known> {
 export const existingKeys = () => keysWhere('1');
 
 /** Keys of photos whose original is on this iPhone or in Immich (so nothing needs pulling from the camera). */
+/** Keys of thumbnail-only camera rows (no local original, no Immich copy). */
+export const cameraOnlyKeys = () => keysWhere('local_uri IS NULL AND immich_asset_id IS NULL');
 export const originalKeys = () => keysWhere('local_uri IS NOT NULL OR immich_asset_id IS NOT NULL');
 
 /** The row a camera file stands for (same name+size, mtime within the de-dupe window), if any. */

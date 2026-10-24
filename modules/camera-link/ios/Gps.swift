@@ -44,7 +44,7 @@ private let enabledKey = "umbra.gps.enabled"
 private let idKey = "umbra.gps.id"
 
 /// Native GPS push, no JS involved. Location runs only while the BLE link to the camera is up (camera on).
-/// Accuracy is Best until a good fix arrives (or when the fix is older than 60 s), then 10 m with a 10 m distance
+/// Accuracy is Best until a good fix arrives (or when the fix is older than 120 s), then 10 m with a 10 m distance
 /// filter so the GPS idles between moves. DD11 goes out when the position moved 10 m, or every 30 s as keepalive.
 final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
   static let shared = Gps()
@@ -137,12 +137,18 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
         self.manager = m
       }
       self.manager?.requestWhenInUseAuthorization()
+      // Without "Always", iOS cannot start updates from the background: keep a cheap session alive from now on.
+      if self.manager?.authorizationStatus != .authorizedAlways { self.holdLocation() }
     }
     ble.kick(pid)
     if ble.isReady(pid) { linkUp() }
   }
 
   private func linkUp() {
+    lock.withLock {
+      fix = nil  // drop coarse fixes from the idle session
+      lastSentFix = nil
+    }
     DispatchQueue.main.async {
       self.applyAccuracy(true)
       self.manager?.startUpdatingLocation()
@@ -162,11 +168,24 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
       self.timer?.cancel()
       self.timer = nil
     }
-    DispatchQueue.main.async { self.manager?.stopUpdatingLocation() }
+    DispatchQueue.main.async {
+      guard let m = self.manager else { return }
+      if m.authorizationStatus == .authorizedAlways { m.stopUpdatingLocation() } else { self.holdLocation() }
+    }
     lock.withLock {
       fix = nil
       lastSentFix = nil
     }
+  }
+
+  /// Main thread. Kilometer accuracy with a 500 m filter: almost free, and it keeps the background session alive
+  /// so the link coming up while the app is in the background can switch to precise updates.
+  private func holdLocation() {
+    guard let m = manager else { return }
+    precise = false
+    m.desiredAccuracy = kCLLocationAccuracyKilometer
+    m.distanceFilter = 500
+    m.startUpdatingLocation()
   }
 
   /// Main thread. Best without filter until a good fix arrives, then 10 m with a 10 m filter.
@@ -268,7 +287,8 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
   private func send() async throws {
     let (loc, tz, prev, last) = lock.withLock { (fix, tzVariant, lastSentFix, lastSent) }
     guard let loc else { return }
-    guard -loc.timestamp.timeIntervalSinceNow < 60 else {
+    // A still phone gets no new fix with the 10 m filter: keep re-sending the last one as keepalive up to 120 s.
+    guard -loc.timestamp.timeIntervalSinceNow < 120 else {
       DispatchQueue.main.async { self.applyAccuracy(true) }  // stale: ask for a fresh, precise fix
       return
     }

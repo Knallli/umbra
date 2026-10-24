@@ -10,13 +10,14 @@ import { GRID_COLUMNS, GRID_GAP } from '@/components/PhotoCell';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { RawBadge } from '@/components/RawBadge';
 import { color, radius, space, type } from '@/design/tokens';
+import { stopAutoPull } from '@/features/camera/autopull';
 import { listCatalog } from '@/features/camera/catalog';
 import type { CameraContent } from '@/features/camera/contents';
 import { cameraErrorHint, cameraErrorMessage } from '@/features/camera/errors';
 import { importFromCamera } from '@/features/camera/import';
 import { closeCamera, connectCamera, connectedMode, thumbnail, withKeepAwake } from '@/features/camera/session';
 import { isKnown, type Known } from '@/features/import/plan';
-import { existingKeys } from '@/features/library/repo';
+import { originalKeys } from '@/features/library/repo';
 import de from '@/i18n/de';
 
 const isKnownContent = (c: CameraContent, keys: Known) => c.files.some((f) => isKnown(keys, { ...f, mtime: f.modified }));
@@ -80,8 +81,9 @@ export default function CameraBrowse() {
     let live = true;
     (async () => {
       try {
+        await stopAutoPull(); // an automatic pass would cut the download
         await connectCamera();
-        const [list, known] = await Promise.all([listCatalog(), existingKeys()]);
+        const [list, known] = await Promise.all([listCatalog(), originalKeys()]);
         if (!live) return;
         setVia(connectedMode() === 'smartphone' ? 'camera' : 'home');
         setContents(list.sort((a, b) => b.createdUtc - a.createdUtc));
@@ -125,7 +127,7 @@ export default function CameraBrowse() {
       setNotice(cameraErrorMessage(e));
     } finally {
       setProgress(null);
-      setKeys(await existingKeys());
+      setKeys(await originalKeys());
     }
   };
 

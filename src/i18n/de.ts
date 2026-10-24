@@ -11,6 +11,7 @@ const de = {
     less: 'Weniger',
     reset: 'Zurücksetzen',
     soon: 'bald',
+    ago: { seconds: (n: number) => `vor ${n} s`, minutes: (n: number) => `vor ${n} min`, hours: (n: number) => `vor ${n} Std.` },
   },
   tabs: { library: 'Bibliothek', import: 'Import', settings: 'Einstellungen' },
   library: {
@@ -554,6 +555,8 @@ const de = {
       open: 'Umbra prüft beim Öffnen der App, ob die Kamera im Heim-WLAN erreichbar ist (PC Remote). Das WLAN der Kamera betritt Umbra nie ungefragt.',
       'open+ble': 'Zusätzlich startet der Abruf, sobald du die Kamera einschaltest, während Umbra offen ist. Dafür hält das iPhone eine Bluetooth-Anfrage offen, das kostet kaum Akku. Im Hintergrund lädt iOS die App nicht.',
     },
+    autoPullFirst: 'Beim ersten Aktivieren lädt Umbra nur Aufnahmen, die danach entstehen. Frühere holst du über den Import-Tab.',
+    gpsAlwaysHint: 'Für GPS bei ausgeschaltetem Bildschirm: Standort „Immer“ erlauben (iOS-Einstellungen, Umbra, Standort).',
     autoPullSince: 'Nur neue Aufnahmen ab jetzt',
     autoPullSinceOn: (when: string) => `Nur Aufnahmen ab ${when}`,
     autoPullSinceReset: 'Alle Aufnahmen laden',

@@ -301,7 +301,7 @@ gpsStatus(): Promise<{ enabled: boolean; connected: boolean; lastSentAt: number 
 ```
 - Errors: `ERR_BLE_OFF` (Bluetooth off/unauthorized), `ERR_BLE_TIMEOUT`, `ERR_BLE_PAIRING`, `ERR_WIFI_START`, `ERR_WIFI_JOIN`.
 - GPS runs fully native (CLLocationManager + CoreBluetooth); the peripheral id and enabled flag persist in UserDefaults so it resumes without JS.
-- GPS is energy-efficient: location updates run only while the BLE link to the camera is up. Accuracy is Best until a fix with horizontalAccuracy <= 50 m arrives (and again when the fix is older than 60 s), then NearestTenMeters with a 10 m distance filter and `.otherNavigation`. DD11 goes out when the position moved >= 10 m since the last sent fix, otherwise every 30 s as keepalive.
+- GPS is energy-efficient: location updates run only while the BLE link to the camera is up. Accuracy is Best until a fix with horizontalAccuracy <= 50 m arrives (and again when the fix is older than 120 s; a still phone gets no new fix with the filter, so the last fix is re-sent as keepalive up to that age), then NearestTenMeters with a 10 m distance filter and `.otherNavigation`. DD11 goes out when the position moved >= 10 m since the last sent fix, otherwise every 30 s as keepalive. While the link is down the updates stop only with "Always" permission; with "When In Use" iOS cannot start them from the background, so a cheap session (Kilometer accuracy, 500 m filter) keeps running and switches to the precise mode when the link comes up.
 
 ### TS layer (`src/features/camera`)
 
@@ -329,11 +329,14 @@ runAutoPull(reason: 'open' | 'ble'): Promise<void>;   // single-flight, cooldown
 startAutoPull(): () => void;                           // app active + BLE `connected` event for settings.camera.bleId
 withCamera(fn, { homeOnly? }): Promise<T>;             // serialized session lane; reuses an open session, else connects and closes
 fetchFromCamera(photo, onProgress?): Promise<string>;  // one original for ensureOriginal
-bleWatch(id: string): Promise<void>;                   // native: keep a (free) connection request to the camera open so `onBle` fires when it is switched on
 ```
 - A pass lists the card (`listCatalog`), then inserts thumbnail rows for shots without a row (newest first), then, in the jpeg/raw modes, downloads originals for rows without one (newest first). Files with a row or an original are skipped, so an aborted pass resumes.
 - `since` = max(`onlyNewSince`, watermark). The watermark (kv `camera.pullWatermark`) is the newest shot of the last complete pass, held back before failed shots; photos deleted in Umbra do not come back. Rows that already exist are still upgraded to originals regardless of `since`.
 - `open` never joins the camera Wi-Fi (home network only, `connectCamera({ homeOnly: true })`, an unreachable camera is silent); `ble` (camera just switched on while the app is open) may join it. No pass starts while another session (card browser) is open. Immich uploads pause on the camera Wi-Fi as before.
+- First run: with no watermark stored yet (and no `onlyNewSince`), the watermark starts at the newest shot on the card, so only shots taken afterwards come in.
+- Import vs. thumbnail rows: the USB/Wi-Fi import and the card browser treat only files with a local original or an Immich copy as already imported. A file that matches a thumbnail row completes that row (`adoptOriginal`) instead of inserting one. The Immich library sync links a thumbnail row to a matching Immich asset (`immich_asset_id`, `sha1`).
+- Download integrity (camera and import): copy size must equal the card's size, and `Engine.readMetadata` must decode the file before `local_uri` is set; otherwise the copy is deleted and the row is left as it was. After that, thumbnails, Photos and Immich are best effort.
+- `ensureOriginal`/`fetchFromCamera` abort a running pass (`stopAutoPull`) and wait for it; `pullOriginal` re-reads the row inside the session lane.
 - The library shows a status pill with cancel; the pass aborts the download with `disconnect()`.
 
 Wi-Fi import entries: `folder` = parent directory from `path` (e.g. `100MSDCF`), `mtime` = `modified`, `fetch(dest)` = `download(...)`. Without `importRaw`, `.ARW` files are left out before planning.

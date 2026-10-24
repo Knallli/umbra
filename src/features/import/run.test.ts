@@ -22,10 +22,14 @@ jest.mock('./plan', () => ({ planImport: () => ({ toImport: [mockJpg, mockRaw], 
 const mockFetch = jest.fn<Promise<void>, [unknown]>(async () => undefined);
 const mockJpg = { name: 'a.jpg', size: 3, mtime: 1, kind: 'jpeg', folder: 'f', fetch: (d: unknown) => mockFetch(d) };
 const mockRaw = { name: 'a.arw', size: 3, mtime: 1, kind: 'raw', folder: 'f', fetch: async () => undefined };
+const mockFind = jest.fn(async (..._a: unknown[]): Promise<object | null> => null);
+const mockAdopt = jest.fn(async (p: object) => p);
+jest.mock('./adopt', () => ({ adoptOriginal: (...a: [object]) => mockAdopt(...a) }));
 const mockRepo = { insertPhoto: jest.fn(), patchPhoto: jest.fn() };
 jest.mock('@/features/library/repo', () => ({
   createSession: async () => 's',
-  existingKeys: async () => new Set(),
+  originalKeys: async () => new Set(),
+  findPhotoByFile: (...a: unknown[]) => mockFind(...a),
   finishSession: jest.fn(),
   insertPhoto: (...a: unknown[]) => mockRepo.insertPhoto(...a),
   patchPhoto: (...a: unknown[]) => mockRepo.patchPhoto(...a),
@@ -69,5 +73,16 @@ describe('runImport', () => {
     expect(order).toEqual(['insert a.jpg', 'enqueue', 'insert a.arw', 'enqueue']);
     expect(kickQueue).toHaveBeenCalledTimes(2);
     mockSettings.immich.mode = 'off';
+  });
+
+  it('completes a camera thumbnail row instead of inserting a second one', async () => {
+    mockRepo.insertPhoto.mockReset();
+    mockRepo.patchPhoto.mockReset();
+    mockFind.mockResolvedValue({ id: 'prev', localUri: null, immichAssetId: null });
+    const s = await runImport({ label: 'card', entries: [] });
+    expect(mockAdopt).toHaveBeenCalledTimes(2);
+    expect(mockRepo.insertPhoto).not.toHaveBeenCalled();
+    expect(s.imported).toBe(2);
+    mockFind.mockResolvedValue(null);
   });
 });

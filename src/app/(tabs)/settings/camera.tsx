@@ -44,7 +44,7 @@ export default function CameraSettings() {
         : camera.gps
           ? de.settings.gpsNotSent
           : '';
-  const gpsFooter = [gpsStatus, gpsAvailable && de.settings.gpsEfficient, gpsAvailable && de.settings.gpsMenuHint].filter(Boolean).join('\n\n');
+  const gpsFooter = [gpsStatus, camera.gps && gps?.permission === 'whenInUse' && de.settings.gpsAlwaysHint, gpsAvailable && de.settings.gpsEfficient, gpsAvailable && de.settings.gpsMenuHint].filter(Boolean).join('\n\n');
 
   return (
     <SettingsForm>
@@ -62,7 +62,7 @@ export default function CameraSettings() {
       {setUp && (
         <Section
           title={de.settings.autoPullSection}
-          footer={<Text>{ap.mode === 'off' ? de.settings.autoPullFooters.off : `${de.settings.autoPullFooters[ap.mode]}\n\n${de.settings.autoPullTriggerFooters[ap.trigger]}`}</Text>}
+          footer={<Text>{ap.mode === 'off' ? de.settings.autoPullFooters.off : `${de.settings.autoPullFooters[ap.mode]}\n\n${de.settings.autoPullTriggerFooters[ap.trigger]}\n\n${de.settings.autoPullFirst}`}</Text>}
           modifiers={row}
         >
           <Picker label={de.settings.autoPullMode} selection={ap.mode} modifiers={[accessibilityLabel(de.settings.autoPullMode)]} onSelectionChange={(v: AutoPull['mode']) => setPull({ mode: v })}>

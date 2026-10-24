@@ -1,3 +1,4 @@
+import de from '@/i18n/de';
 const dayFmt = new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 const dateTimeFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
 const num = (digits: number) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -26,8 +27,8 @@ export const spokenSigned = (value: number, decimals: 0 | 1 | 2 = 0) =>
 
 export const formatNumber = (v: number, digits = 1) => num(digits).format(v);
 
-/** "vor 12 s", "vor 3 min", "vor 2 Std." for a past epoch ms. */
+/** "vor 12 s", "vor 3 min", "vor 2 Std." (strings in de.ts) for a past epoch ms. */
 export function formatAgo(ms: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - ms) / 1000));
-  return s < 60 ? `vor ${s} s` : s < 3600 ? `vor ${Math.round(s / 60)} min` : `vor ${Math.round(s / 3600)} Std.`;
+  return s < 60 ? de.common.ago.seconds(s) : s < 3600 ? de.common.ago.minutes(Math.round(s / 60)) : de.common.ago.hours(Math.round(s / 3600));
 }

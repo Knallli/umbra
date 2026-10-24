@@ -53,11 +53,12 @@ export async function exportPhotos(ids: string[], opts: ExportOptions) {
   return { results, failed };
 }
 
-/** Shares the edit if there is one, else the original (or the preview for RAW-only photos). */
+/** Shares the edit if there is one, else the original (or the preview for RAW-only photos that have a real one). */
 export async function sharePhoto(id: string) {
   const p = await getPhoto(id);
   if (!p) throw new Error('Photo not found');
-  const uri = p.editUri ?? (p.kind === 'raw' ? p.previewUri : await ensureOriginal(p.id));
+  const cameraOnly = !p.localUri && !p.immichAssetId; // its preview is the camera's tiny thumbnail
+  const uri = p.editUri ?? (p.kind === 'raw' && !cameraOnly ? p.previewUri : await ensureOriginal(p.id));
   await Sharing.shareAsync(uri);
 }
 

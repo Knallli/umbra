@@ -10,6 +10,7 @@ import { CullingCard } from '@/components/CullingCard';
 import { Icon } from '@/components/Icon';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { color, radius, space, type } from '@/design/tokens';
+import { stopAutoPull } from '@/features/camera/autopull';
 import { listCatalog } from '@/features/camera/catalog';
 import { cameraErrorMessage, isCameraSetUp } from '@/features/camera/errors';
 import { importFromCamera } from '@/features/camera/import';
@@ -59,6 +60,7 @@ export default function ImportScreen() {
     setState({ phase: 'connecting' });
     try {
       const summary = await withKeepAwake(async () => {
+        await stopAutoPull(); // an automatic pass would cut the download
         await connectCamera();
         setState({ phase: 'running', done: 0, total: 0, name: de.import.listing });
         const contents = await listCatalog();
