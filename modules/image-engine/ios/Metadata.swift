@@ -19,7 +19,12 @@ enum Metadata {
       if let v = (exif[kCGImagePropertyExifLensModel] ?? aux[kCGImagePropertyExifAuxLensModel]) as? String { out["lens"] = v }
       if let v = (exif[kCGImagePropertyExifISOSpeedRatings] as? [Int])?.first { out["iso"] = v }
       if let v = exif[kCGImagePropertyExifFNumber] as? Double { out["aperture"] = v }
-      if let v = exif[kCGImagePropertyExifExposureTime] as? Double, v > 0 { out["shutter"] = shutter(v) }
+      if let v = exif[kCGImagePropertyExifExposureTime] as? Double, v > 0 {
+        out["shutter"] = shutter(v)
+        out["exposureTime"] = v
+      }
+      if let v = exif[kCGImagePropertyExifExposureBiasValue] as? Double { out["exposureBias"] = v }
+      if let v = exif[kCGImagePropertyExifSubsecTimeOriginal] as? String, let f = Double("0.\(v.trimmingCharacters(in: .whitespaces))") { out["subSecond"] = f }
       if let v = exif[kCGImagePropertyExifFocalLength] as? Double { out["focalLength"] = v }
       if let lat = coord(gps, kCGImagePropertyGPSLatitude, kCGImagePropertyGPSLatitudeRef, "S"),
         let lon = coord(gps, kCGImagePropertyGPSLongitude, kCGImagePropertyGPSLongitudeRef, "W") {

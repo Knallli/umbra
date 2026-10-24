@@ -28,6 +28,9 @@ export type PhotoMetadata = {
   iso?: number;
   aperture?: number;
   shutter?: string;
+  exposureTime?: number; // seconds
+  exposureBias?: number; // EV
+  subSecond?: number; // fraction of a second of captureDate (EXIF SubSecTimeOriginal)
   focalLength?: number;
   latitude?: number;
   longitude?: number;
@@ -79,6 +82,9 @@ export const modelSpec = (id: string): ModelSpec => {
   return m;
 };
 
+export type MergeMode = 'hdr' | 'focus';
+export type MergeResult = { uri: string; width: number; height: number };
+
 export type RenderedEvent = {
   aspect: number; // width / height of the drawn image
   width: number;
@@ -121,6 +127,8 @@ type ImageEngineNative = {
   subjectMask(srcUri: string, opts?: { maxDimension?: number }): Promise<SubjectMask | null>;
   readMetadata(srcUri: string): Promise<PhotoMetadata>;
   analyze(srcUri: string): Promise<PhotoAnalysis>;
+  mergePhotos(srcUris: string[], mode: MergeMode, outUri: string): Promise<MergeResult>;
+  cancelMerge(): Promise<void>;
   maskEncode(srcUri: string): Promise<void>;
   maskFromPrompts(srcUri: string, prompts: MaskPrompt[]): Promise<SubjectMask | null>;
   modelStatus(spec: ModelSpec): Promise<ModelStatus>;
@@ -128,6 +136,7 @@ type ImageEngineNative = {
   cancelModelDownload(id: string): Promise<void>;
   deleteModel(id: string): Promise<void>;
   addListener(event: 'onModelProgress', listener: (e: ModelProgress) => void): EventSubscription;
+  addListener(event: 'onMergeProgress', listener: (e: { fraction: number }) => void): EventSubscription;
 };
 
 const native = requireNativeModule<ImageEngineNative>('ImageEngine');
@@ -190,4 +199,18 @@ export function deleteModel(id: string): Promise<void> {
 
 export function onModelProgress(listener: (e: ModelProgress) => void): EventSubscription {
   return native.addListener('onModelProgress', listener);
+}
+
+/** HDR merge (exposure bracket, 2-9 frames) or focus stack (2-15 frames) into one scene-linear half-float TIFF at `outUri` (ADR 0014). Rejects `ERR_CANCELLED` after `cancelMerge`. */
+export function mergePhotos(srcUris: string[], mode: MergeMode, outUri: string): Promise<MergeResult> {
+  return native.mergePhotos(srcUris, mode, outUri);
+}
+
+/** Stops a running merge at the next frame boundary. */
+export function cancelMerge(): Promise<void> {
+  return native.cancelMerge();
+}
+
+export function onMergeProgress(listener: (e: { fraction: number }) => void): EventSubscription {
+  return native.addListener('onMergeProgress', listener);
 }

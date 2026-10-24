@@ -1,6 +1,6 @@
 import { Paths } from 'expo-file-system';
 import { openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
-import type { PhotoMetadata } from 'image-engine';
+import type { MergeMode, PhotoMetadata } from 'image-engine';
 import { NEUTRAL_RECIPE, mergeRecipe, type Recipe } from '@/features/editor/recipe';
 
 export type { PhotoMetadata };
@@ -34,6 +34,9 @@ export type Photo = {
   /** Epoch ms the file was last seen on the camera card; null = not known to be there. */
   cameraSeenAt: number | null;
   createdAt: string;
+  /** Source photo ids of a merge result (ADR 0014); absent/null = an ordinary photo. */
+  mergedFrom?: string[] | null;
+  mergeMode?: MergeMode | null;
   /** Smart-culling results (CONTRACTS.md §9); null/absent = not analysed yet. */
   culling?: Culling | null;
 };
@@ -107,7 +110,13 @@ const SCHEMA_V3 = `
 ALTER TABLE photos ADD COLUMN camera_seen_at INTEGER;
 `;
 
-const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+// 4: HDR merge / focus stack results (ADR 0014)
+const SCHEMA_V4 = `
+ALTER TABLE photos ADD COLUMN merged_from TEXT;
+ALTER TABLE photos ADD COLUMN merge_mode TEXT;
+`;
+
+const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
 
 export async function migrate(db: SQLiteDatabase) {
   await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
@@ -170,6 +179,8 @@ export const rowToPhoto = (r: PhotoRow): Photo => ({
   sha1: r.sha1,
   cameraSeenAt: r.camera_seen_at ?? null,
   createdAt: r.created_at,
+  mergedFrom: parse<string[]>(r.merged_from),
+  mergeMode: r.merge_mode ?? null,
   culling:
     r.analysis_version == null || r.analysis_version < 1
       ? null

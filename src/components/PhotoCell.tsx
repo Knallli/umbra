@@ -13,10 +13,12 @@ import { StorageBadge } from './StorageBadge';
 export const GRID_COLUMNS = 3;
 export const GRID_GAP = 2;
 
+const mergeLabel = (mode: 'hdr' | 'focus') => (mode === 'hdr' ? de.photo.badgeHdr : de.photo.badgeStack);
+
 function photoLabel(p: LibraryItem, day: string) {
   const flag = p.flag === 'pick' ? de.photo.flagPick : p.flag === 'reject' ? de.photo.flagReject : '';
   const storage = storageOf(p);
-  return [de.photo.photo, formatDayHeading(day), p.rating ? de.photo.stars(p.rating) : '', flag, p.hasRaw ? de.photo.raw : '', storageNeedsBadge(storage) ? storageLabel(storage) : ''].filter(Boolean).join(', ');
+  return [de.photo.photo, formatDayHeading(day), p.rating ? de.photo.stars(p.rating) : '', flag, p.hasRaw ? de.photo.raw : '', p.mergeMode ? mergeLabel(p.mergeMode) : '', storageNeedsBadge(storage) ? storageLabel(storage) : ''].filter(Boolean).join(', ');
 }
 
 export function PhotoCell({
@@ -72,7 +74,7 @@ export function PhotoCell({
         </View>
       )}
       <View style={styles.bottom} pointerEvents="none">
-          {item.hasRaw ? <RawBadge /> : <View />}
+          {item.hasRaw ? <RawBadge /> : item.mergeMode ? <RawBadge label={mergeLabel(item.mergeMode)} /> : <View />}
           <View style={styles.marks}>
             {item.rating > 0 && <Text style={styles.rating} maxFontSizeMultiplier={1.3}>{`${item.rating}★`}</Text>}
             {bestMark && item.culling?.burstBest && <Icon name="star.fill" size={12} tint={color.accent} />}

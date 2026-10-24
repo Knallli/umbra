@@ -2,10 +2,11 @@ import { StyleSheet, Text, View } from 'react-native';
 import de from '@/i18n/de';
 import { color, radius, space, type } from '@/design/tokens';
 
-export function RawBadge() {
+/** Small pill; RAW by default, also marks merge results (HDR / Stack). */
+export function RawBadge({ label = de.photo.raw }: { label?: string }) {
   return (
     <View style={styles.badge} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      <Text style={styles.text}>{de.photo.raw}</Text>
+      <Text style={styles.text}>{label}</Text>
     </View>
   );
 }

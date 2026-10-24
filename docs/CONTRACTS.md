@@ -136,8 +136,16 @@ type PhotoMetadata = {
   captureDate?: string;  // ISO 8601, from EXIF DateTimeOriginal (+ OffsetTimeOriginal)
   make?: string; model?: string; lens?: string;
   iso?: number; aperture?: number; shutter?: string; focalLength?: number;
+  exposureTime?: number;  // seconds; absent in rows imported before ADR 0014 (read the file again)
+  exposureBias?: number;  // EV, EXIF ExposureBiasValue; same
+  subSecond?: number;     // fraction of a second of captureDate (EXIF SubSecTimeOriginal), e.g. 0.37; absent if the camera writes none
   latitude?: number; longitude?: number;
 };
+
+// HDR merge and focus stacking (ADR 0014)
+mergePhotos(srcUris: string[], mode: 'hdr' | 'focus', outUri: string): Promise<{ uri: string; width: number; height: number }>;
+cancelMerge(): Promise<void>;                       // stops at the next frame boundary; the pending mergePhotos rejects ERR_CANCELLED
+onMergeProgress(listener: ({ fraction }) => void): EventSubscription; // 0..1, at most every 1 %
 ```
 
 - `ImageEngineView` draws with Metal (`CAMetalLayer` + `CIRenderDestination`) at screen resolution from the decoder cache. Updates are coalesced: only the latest props are rendered. Histogram: `CIAreaHistogram` on the drawn image (sRGB-encoded). With `hdr` and `UIScreen.potentialEDRHeadroom > 1` it decodes RAW with extended range and tone-maps to `currentEDRHeadroom` (`rgba16Float`, extended linear Display P3), else it is SDR (`bgra8`, Display P3). `render()` stays the export path; both share `Pipeline.build`, so preview == export.
@@ -156,6 +164,7 @@ type PhotoMetadata = {
 - Subject masks: Vision `VNGenerateForegroundInstanceMaskRequest` (all instances), fallback person segmentation, then attention saliency. Cached per source in memory. The foreground request does not run in the simulator, so the simulator gets the fallbacks.
 - `autoEnhance` measures a linear proxy (≤ 512 px): exposure from log-average luminance toward 0.18 with a P99.5 highlight guard, whites/blacks from the P0.5/P99.5 points, contrast from the spread of log luminance, shadows/highlights from the mass below/above thresholds, white balance from shades-of-gray (p = 6; skin hues excluded when a large face is present; tint with deadzone 8 and cap ±20) blended with the camera's as-shot value, vibrance toward a target mean chroma with skin-tone protection, mild dehaze when the dark channel is high. With `subject`, exposure is metered mostly on the subject and a mild `subject` adjustment (fg lift + clarity, bg slightly darker and less saturated) is returned. See `docs/adr/0007-raw-development.md`. The metering targets are tuned per detected scene (Vision classification, face coverage and luminance; `general` = the untuned values above), see `docs/adr/0013-scene-adaptive-auto-and-edit-sync.md`.
 - `analyze` runs on the engine's serial queue on a <= 1024 px decode (ImageIO thumbnail; RAW uses the embedded preview when it is >= 800 px, else a reduced-size decode). Each Vision step is independent; a failing one is listed in `failed` and never rejects the call. Only decode errors reject (`ERR_DECODE`). Sharpness is the share of gradient energy that an extra blur destroys, measured on the largest face (+20 %), else the attention-saliency box, else the central half, scaled so 0.3 and more = 1. See ADR 0009.
+- `mergePhotos`: `hdr` takes 2 to 9 frames, `focus` 2 to 15 (more rejects `ERR_DECODE`); all frames must have the same pixel size, `hdr` needs RAW frames (else `ERR_DECODE`), `outUri` must not exist or be a source (`ERR_IO`). Decoding: highlight recovery off, the reference frame's as-shot white balance for all frames. Output: one 16-bit half-float TIFF (LZW) in extended linear sRGB at `outUri`, full size, scene-linear and not clamped (values above 1 are kept), with the reference frame's EXIF and GPS (HDR: the middle exposure, focus: the first frame). `Source.decode` reads it like any non-RAW file. Frames are decoded linear (`boostAmount` 0, `extendedDynamicRangeAmount` 1), aligned on 1024 px proxies with `VNHomographicImageRegistrationRequest` (fallback translational, then identity) and folded one at a time into a half-float accumulator. HDR: gain from t x ISO / N^2 refined by the median ratio of well-exposed pixels, per-pixel hat weight on the frame's own value, deghosting against the reference. Focus: gradient energy of the encoded luminance, smoothed, cubed, refined with the guided filter. It runs on its own serial queue so the editor keeps responding. See `docs/adr/0014-hdr-merge-and-focus-stacking.md`.
 - All work runs off the main thread. Errors reject with a code: `ERR_DECODE`, `ERR_ENCODE`, `ERR_IO`.
 
 ## 3. Database (`expo-sqlite`, file `umbra.db`, migrations via `PRAGMA user_version`)
@@ -185,7 +194,10 @@ photos(
   burst_id TEXT NULL,               -- shared by the members of a burst
   burst_best INTEGER NULL,          -- 1 on the best member of a burst
   -- migration 3, storage locations
-  camera_seen_at INTEGER NULL       -- epoch ms the file was last seen on the camera card; NULL = not known to be there
+  camera_seen_at INTEGER NULL,      -- epoch ms the file was last seen on the camera card; NULL = not known to be there
+  -- migration 4, HDR merge / focus stack results (ADR 0014)
+  merged_from TEXT NULL,            -- JSON array of the source photo ids (the library items that were selected); NULL = ordinary photo
+  merge_mode TEXT NULL              -- 'hdr' | 'focus'
 )
 albums(id TEXT PK, name TEXT, created_at TEXT)
 album_photos(album_id TEXT, photo_id TEXT, PRIMARY KEY(album_id, photo_id))
@@ -196,6 +208,8 @@ upload_queue(
   attempts INTEGER DEFAULT 0, last_error TEXT NULL, next_attempt_at TEXT, created_at TEXT
 )
 ```
+
+A merge result is an ordinary row with `kind = 'jpeg'` (the CHECK allows no new kind; `jpeg` means "any non-RAW file"), a `.tiff` original under `originals/<session>`, session source "Zusammengeführt", and its own thumb/preview rendered like an import. The source rows are not touched.
 
 Uniqueness for de-dupe: same `(file_name, file_size)` and `file_mtime` within 36 h. FAT timestamps over USB and the camera's Wi-Fi timestamps differ by up to the camera/phone time-zone gap, so an exact mtime match would miss the same file across sources; name+size alone would swallow a new uncompressed ARW (constant size) after the file number resets.
 Storage locations (`src/features/library/storage.ts`): `storageOf(photo)` derives `{ camera, iphone, photos, cloud }` = `camera_seen_at` set, `local_uri` set, `photos_asset_id` set, `immich_asset_id` set. `storageLabel` gives "Nur Kamera", "Nur iPhone", "Nur Cloud", "iPhone + Cloud", "Kamera + iPhone", "Kamera + Cloud", "Überall". Photos is shown as a sub-hint, not as a place. `camera_seen_at` is set at camera import and refreshed whenever the card is listed (`listCatalog`): rows whose file (name+size, mtime within 36 h) is on the card get `now`, rows whose file is gone get NULL.

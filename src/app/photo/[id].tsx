@@ -7,6 +7,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-na
 import { FlatList } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ExifPanel } from '@/components/ExifPanel';
+import { MergeSheet } from '@/components/MergeSheet';
 import { GlassBar } from '@/components/GlassBar';
 import { IconButton } from '@/components/Icon';
 import { PrimaryButton } from '@/components/PrimaryButton';
@@ -18,6 +19,7 @@ import { ZoomableImage } from '@/components/ZoomableImage';
 import { formatDateTime } from '@/design/format';
 import { color, motion, radius, space, type } from '@/design/tokens';
 import { exportPhotos, sharePhoto } from '@/features/export/export';
+import { bracketNeighbours } from '@/features/merge/series';
 import { addToAlbum, createAlbum, deletePhoto, getPair, listAlbums, setFlag, setRating } from '@/features/library/repo';
 import { ensurePreview } from '@/features/immich/library';
 import { storageOf } from '@/features/library/storage';
@@ -42,6 +44,7 @@ export default function PhotoScreen() {
   const [zoomed, setZoomed] = useState(false);
   const [info, setInfo] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [merging, setMerging] = useState(false);
   const chromeOpacity = useSharedValue(1);
 
   useEffect(() => {
@@ -150,6 +153,10 @@ export default function PhotoScreen() {
     void setFlag(photo.id, photo.flag === flag ? null : flag);
   };
 
+  // exposure bracket around this photo, from stored metadata only (older rows have no bias and never match)
+  const bracket = photo.mergeMode ? [] : bracketNeighbours(photo as LibraryItem, items);
+  const mergeLabel = photo.mergeMode === 'hdr' ? de.photo.badgeHdr : de.photo.badgeStack;
+
   const pageLabel = `${de.photo.photo}${pages.length > 1 ? `, ${de.photo.counter(index + 1, pages.length)}` : ''}`;
   const toggleChrome = () => setChrome((c) => !c);
 
@@ -208,6 +215,15 @@ export default function PhotoScreen() {
 
         <Animated.View style={[styles.bottom, { paddingBottom: insets.bottom + space.xs }, chromeStyle]} pointerEvents={chrome ? 'box-none' : 'none'}>
           <QualityBadges culling={photo.culling} />
+          {photo.mergeMode && (
+            <View style={styles.storage} testID="photo-merged">
+              <RawBadge label={mergeLabel} />
+              <Text style={styles.storageNote}>{de.photo.mergedFrom(photo.mergedFrom?.length ?? 0)}</Text>
+            </View>
+          )}
+          {bracket.length > 1 && (
+            <PrimaryButton testID="photo-bracket-hint" variant="secondary" label={de.photo.bracketHint} onPress={() => setMerging(true)} />
+          )}
           <View style={styles.storage}>
             <StorageBadge storage={storageOf(photo)} showLabel />
             {(photo.photosAssetId !== null || photo.cameraSeenAt !== null) && (
@@ -248,6 +264,7 @@ export default function PhotoScreen() {
           </GlassBar>
         </Animated.View>
         <ExifPanel photo={photo} open={info} onOpenChange={setInfo} />
+        <MergeSheet visible={merging} ids={bracket.map((p) => p.id)} onClose={() => setMerging(false)} onDone={() => undefined} />
       </View>
   );
 }

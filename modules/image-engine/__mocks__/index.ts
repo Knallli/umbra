@@ -20,3 +20,6 @@ export const downloadModel = jest.fn().mockResolvedValue(undefined);
 export const cancelModelDownload = jest.fn().mockResolvedValue(undefined);
 export const deleteModel = jest.fn().mockResolvedValue(undefined);
 export const onModelProgress = jest.fn().mockReturnValue({ remove: jest.fn() });
+export const mergePhotos = jest.fn().mockResolvedValue({ uri: 'file:///mock/merge.tiff', width: 6000, height: 4000 });
+export const cancelMerge = jest.fn().mockResolvedValue(undefined);
+export const onMergeProgress = jest.fn().mockReturnValue({ remove: jest.fn() });

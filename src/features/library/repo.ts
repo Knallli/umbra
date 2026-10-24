@@ -240,13 +240,14 @@ export async function insertPhoto(p: Photo) {
   await (await getDb()).runAsync(
     `INSERT INTO photos(id, session_id, file_name, file_size, file_mtime, kind, pair_id, local_uri, preview_uri, thumb_uri,
        width, height, capture_date, metadata, rating, flag, recipe, edited_at, edit_uri, photos_asset_id,
-       immich_asset_id, immich_edit_asset_id, sha1, camera_seen_at, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       immich_asset_id, immich_edit_asset_id, sha1, camera_seen_at, created_at, merged_from, merge_mode)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       p.id, p.sessionId, p.fileName, p.fileSize, p.fileMtime, p.kind, p.pairId, toRel(p.localUri), toRel(p.previewUri), toRel(p.thumbUri),
       p.width, p.height, p.captureDate, p.metadata ? JSON.stringify(p.metadata) : null, p.rating, p.flag,
       p.recipe ? JSON.stringify(p.recipe) : null, p.editedAt, toRel(p.editUri), p.photosAssetId,
       p.immichAssetId, p.immichEditAssetId, p.sha1, p.cameraSeenAt, p.createdAt,
+      p.mergedFrom ? JSON.stringify(p.mergedFrom) : null, p.mergeMode ?? null,
     ],
   );
 }

@@ -147,7 +147,7 @@ public class ImageEngineModule: Module {
       try Subject.maskFile(src: src, maxDimension: opts?.maxDimension ?? 1600)
     }.runOnQueue(Self.queue)
 
-    Events("onModelProgress")
+    Events("onModelProgress", "onMergeProgress")
 
     AsyncFunction("maskEncode") { (src: String) in
       try Masks.encode(src: src)
@@ -176,6 +176,13 @@ public class ImageEngineModule: Module {
     AsyncFunction("analyze") { (src: String) -> [String: Any] in
       try Culling.run(src: src)
     }.runOnQueue(Self.queue)
+
+    // Own queue (ADR 0014): a merge takes minutes and must not block the editor's render and analysis calls.
+    AsyncFunction("mergePhotos") { [weak self] (srcs: [String], mode: String, out: String) -> [String: Any] in
+      try Merge.run(srcs: srcs, mode: mode, out: out) { self?.sendEvent("onMergeProgress", ["fraction": $0]) }
+    }.runOnQueue(Merge.queue)
+
+    AsyncFunction("cancelMerge") { Merge.cancel() }
 
     AsyncFunction("readMetadata") { (src: String) -> [String: Any] in
       try Metadata.read(src: src)
