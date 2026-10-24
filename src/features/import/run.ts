@@ -4,11 +4,12 @@ import { withoutImmichCopies } from '@/features/immich/known';
 import { syncImmichLibrary } from '@/features/immich/library';
 import { enqueue, kickQueue } from '@/features/immich/queue';
 import { kickAnalysis } from '@/features/culling/queue';
-import { createSession, existingKeys, finishSession, insertPhoto, patchPhoto } from '@/features/library/repo';
+import { createSession, finishSession, findPhotoByFile, insertPhoto, originalKeys, patchPhoto } from '@/features/library/repo';
 import { getSettings } from '@/features/settings/settings';
 import { newId, type Photo } from '@/lib/db';
 import { docDir, ensureDir, removeFile, uniqueFile } from '@/lib/fs';
 import { saveToPhotos } from '@/lib/photos';
+import { adoptOriginal } from './adopt';
 import { planImport, type SourceEntry } from './plan';
 
 export type ImportSummary = {
@@ -32,10 +33,10 @@ const PREVIEW = 2048;
  * Copies new files from the card into the app, builds thumbs/previews, records them, and queues backups.
  * The source is only ever read.
  */
-export async function runImport(source: { label: string; entries: SourceEntry[] }, onProgress?: ImportProgress, signal?: AbortSignal): Promise<ImportSummary> {
+export async function runImport(source: { label: string; entries: SourceEntry[]; fromCamera?: boolean }, onProgress?: ImportProgress, signal?: AbortSignal): Promise<ImportSummary> {
   const settings = await getSettings();
   const { entries, known } = settings.immich.mode !== 'off' ? await withoutImmichCopies(source.entries) : { entries: source.entries, known: 0 };
-  const { toImport, duplicates, pairs } = planImport(entries, await existingKeys());
+  const { toImport, duplicates, pairs } = planImport(entries, await originalKeys()) // camera-only thumbnail rows do not count: their original still has to come;
   const summary: ImportSummary = { sessionId: null, imported: 0, duplicates: duplicates.length, inImmich: known, failed: [], warnings: [] };
   if (!toImport.length) return summary;
 
@@ -59,6 +60,15 @@ export async function runImport(source: { label: string; entries: SourceEntry[] 
       await entry.fetch(copy);
       if (copy.size !== entry.size) throw new Error(`Copy is ${copy.size} bytes, expected ${entry.size}`);
 
+      const preview = await findPhotoByFile(entry);
+      if (preview && !preview.localUri && !preview.immichAssetId) {
+        // a thumbnail row from the automatic pull stands for this file: complete it instead of adding a second row
+        done.set(entry, await adoptOriginal(preview, copy));
+        inserted = true;
+        summary.imported++;
+        continue;
+      }
+
       const id = newId();
       const cover = coverOf.get(entry) && done.get(coverOf.get(entry)!);
       const meta = await Engine.readMetadata(copy.uri);
@@ -73,7 +83,7 @@ export async function runImport(source: { label: string; entries: SourceEntry[] 
         id, sessionId, fileName: entry.name, fileSize: entry.size, fileMtime: entry.mtime, kind: entry.kind, pairId: cover?.id ?? null,
         localUri: copy.uri, previewUri, thumbUri, width: meta.width, height: meta.height, captureDate: meta.captureDate ?? null,
         metadata: meta, rating: 0, flag: null, recipe: null, editedAt: null, editUri: null, photosAssetId: null,
-        immichAssetId: null, immichEditAssetId: null, sha1: await copy.digest('SHA-1'), createdAt: new Date().toISOString(),
+        immichAssetId: null, immichEditAssetId: null, sha1: await copy.digest('SHA-1'), cameraSeenAt: source.fromCamera ? Date.now() : null, createdAt: new Date().toISOString(),
       };
       await insertPhoto(photo);
       inserted = true;

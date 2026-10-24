@@ -1,7 +1,7 @@
 import { NEUTRAL_RECIPE, isNeutral, mergeRecipe, type Recipe } from '@/features/editor/recipe';
 import { getDb, newId, parseRecipe, rowToPhoto, toAbs, toRel, type Flag, type Photo } from '@/lib/db';
 import Storage from 'expo-sqlite/kv-store';
-import { fileKey, SAME_FILE_WINDOW, type Known } from '@/features/import/plan';
+import { fileKey, isKnown, SAME_FILE_WINDOW, type Known } from '@/features/import/plan';
 import { removeFile } from '@/lib/fs';
 import { BEST_QUALITY, SHARP_MIN } from '@/features/culling/score';
 import { bumpLibrary } from './store';
@@ -104,9 +104,9 @@ export async function getPair(id: string): Promise<{ cover: Photo; raw: Photo | 
   return { cover: p, raw: sibling?.kind === 'raw' ? sibling : null };
 }
 
-export async function existingKeys(): Promise<Known> {
+async function keysWhere(where: string): Promise<Known> {
   const rows = await (await getDb()).getAllAsync<{ file_name: string; file_size: number; file_mtime: number }>(
-    'SELECT file_name, file_size, file_mtime FROM photos',
+    `SELECT file_name, file_size, file_mtime FROM photos WHERE ${where}`,
   );
   const known: Known = new Map();
   for (const r of rows) {
@@ -114,6 +114,42 @@ export async function existingKeys(): Promise<Known> {
     known.set(key, [...(known.get(key) ?? []), r.file_mtime]);
   }
   return known;
+}
+
+export const existingKeys = () => keysWhere('1');
+
+/** Keys of photos whose original is on this iPhone or in Immich (so nothing needs pulling from the camera). */
+/** Keys of thumbnail-only camera rows (no local original, no Immich copy). */
+export const cameraOnlyKeys = () => keysWhere('local_uri IS NULL AND immich_asset_id IS NULL');
+export const originalKeys = () => keysWhere('local_uri IS NOT NULL OR immich_asset_id IS NOT NULL');
+
+/** The row a camera file stands for (same name+size, mtime within the de-dupe window), if any. */
+export async function findPhotoByFile(f: { name: string; size: number; mtime: number }): Promise<Photo | null> {
+  const rows = await (await getDb()).getAllAsync<Record<string, any>>('SELECT * FROM photos WHERE file_name = ? AND file_size = ?', [f.name, f.size]);
+  const row = rows.find((r) => Math.abs(r.file_mtime - f.mtime) <= SAME_FILE_WINDOW);
+  return row ? rowToPhoto(row) : null;
+}
+
+/** Stamps rows whose file is on the card now with `at` and clears the stamp on rows whose file is gone. */
+export async function markCameraSeen(files: { name: string; size: number; mtime: number }[], at: number) {
+  const db = await getDb();
+  const card = new Map<string, number[]>();
+  for (const f of files) card.set(fileKey(f), [...(card.get(fileKey(f)) ?? []), f.mtime]);
+  const rows = await db.getAllAsync<{ id: string; file_name: string; file_size: number; file_mtime: number; camera_seen_at: number | null }>(
+    'SELECT id, file_name, file_size, file_mtime, camera_seen_at FROM photos',
+  );
+  const on: string[] = [];
+  const off: string[] = [];
+  for (const r of rows) {
+    const here = isKnown(card, { name: r.file_name, size: r.file_size, mtime: r.file_mtime });
+    if (here) on.push(r.id);
+    else if (r.camera_seen_at !== null) off.push(r.id);
+  }
+  await db.withTransactionAsync(async () => {
+    for (const id of on) await db.runAsync('UPDATE photos SET camera_seen_at = ? WHERE id = ?', [at, id]);
+    for (const id of off) await db.runAsync('UPDATE photos SET camera_seen_at = NULL WHERE id = ?', [id]);
+  });
+  if (on.length || off.length) bumpLibrary();
 }
 
 const HIDDEN_KEY = 'immich.hidden';
@@ -204,13 +240,13 @@ export async function insertPhoto(p: Photo) {
   await (await getDb()).runAsync(
     `INSERT INTO photos(id, session_id, file_name, file_size, file_mtime, kind, pair_id, local_uri, preview_uri, thumb_uri,
        width, height, capture_date, metadata, rating, flag, recipe, edited_at, edit_uri, photos_asset_id,
-       immich_asset_id, immich_edit_asset_id, sha1, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       immich_asset_id, immich_edit_asset_id, sha1, camera_seen_at, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       p.id, p.sessionId, p.fileName, p.fileSize, p.fileMtime, p.kind, p.pairId, toRel(p.localUri), toRel(p.previewUri), toRel(p.thumbUri),
       p.width, p.height, p.captureDate, p.metadata ? JSON.stringify(p.metadata) : null, p.rating, p.flag,
       p.recipe ? JSON.stringify(p.recipe) : null, p.editedAt, toRel(p.editUri), p.photosAssetId,
-      p.immichAssetId, p.immichEditAssetId, p.sha1, p.createdAt,
+      p.immichAssetId, p.immichEditAssetId, p.sha1, p.cameraSeenAt, p.createdAt,
     ],
   );
 }
@@ -218,6 +254,7 @@ export async function insertPhoto(p: Photo) {
 const COLUMNS = {
   pairId: 'pair_id', localUri: 'local_uri', previewUri: 'preview_uri', thumbUri: 'thumb_uri', editUri: 'edit_uri',
   photosAssetId: 'photos_asset_id', immichAssetId: 'immich_asset_id', immichEditAssetId: 'immich_edit_asset_id', sha1: 'sha1',
+  width: 'width', height: 'height', cameraSeenAt: 'camera_seen_at',
 } as const;
 const URI_FIELDS = new Set<string>(['localUri', 'previewUri', 'thumbUri', 'editUri']);
 
@@ -225,7 +262,7 @@ const URI_FIELDS = new Set<string>(['localUri', 'previewUri', 'thumbUri', 'editU
 export async function patchPhoto(id: string, patch: Partial<Pick<Photo, keyof typeof COLUMNS>>) {
   const keys = Object.keys(patch) as (keyof typeof COLUMNS)[];
   if (!keys.length) return;
-  const values = keys.map((k) => (URI_FIELDS.has(k) ? toRel(patch[k] ?? null) : (patch[k] ?? null)));
+  const values = keys.map((k) => (URI_FIELDS.has(k) ? toRel((patch[k] as string | null | undefined) ?? null) : (patch[k] ?? null)));
   await (await getDb()).runAsync(`UPDATE photos SET ${keys.map((k) => `${COLUMNS[k]} = ?`).join(', ')} WHERE id = ?`, [...values, id]);
   bumpLibrary();
 }

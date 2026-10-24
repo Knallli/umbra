@@ -43,7 +43,9 @@ enum LocationPacket {
 private let enabledKey = "umbra.gps.enabled"
 private let idKey = "umbra.gps.id"
 
-/// Native GPS push: CLLocationManager feeds the DD11 characteristic every 5 s, no JS involved.
+/// Native GPS push, no JS involved. Location runs only while the BLE link to the camera is up (camera on).
+/// Accuracy is Best until a good fix arrives (or when the fix is older than 120 s), then 10 m with a 10 m distance
+/// filter so the GPS idles between moves. DD11 goes out when the position moved 10 m, or every 30 s as keepalive.
 final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
   static let shared = Gps()
 
@@ -54,6 +56,8 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
   private var timer: DispatchSourceTimer?
   private var fix: CLLocation?
   private var lastSent: Date?
+  private var lastSentFix: CLLocation?
+  private var precise = true  // main thread: Best accuracy, no distance filter
   private var handshaken = false
   private var busy = false
   private var tzVariant = false
@@ -70,9 +74,14 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
     LocationPacket.selfCheck()
     #endif
     ble.addListener { [weak self] pid, up in
-      guard let self, pid == self.id, !up else { return }
-      self.lock.withLock { self.handshaken = false }
-      self.emit(connected: false)
+      guard let self, self.enabled, pid == self.id else { return }
+      if up {
+        self.linkUp()
+      } else {
+        self.lock.withLock { self.handshaken = false }
+        self.linkDown()
+        self.emit(connected: false)
+      }
     }
   }
 
@@ -111,20 +120,37 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
     resume()
   }
 
-  /// Idempotent: also called on launch and after state restoration.
+  /// Idempotent: also called on launch and after state restoration. Asks BLE to connect (the system waits for the
+  /// camera at no cost); location starts when the link comes up.
   func resume() {
-    guard enabled else { return }
+    guard enabled, let pid = id else { return }
     DispatchQueue.main.async {
       if self.manager == nil {
         let m = CLLocationManager()
         m.delegate = self
         m.desiredAccuracy = kCLLocationAccuracyBest
+        m.activityType = .otherNavigation
         m.allowsBackgroundLocationUpdates = true
         m.pausesLocationUpdatesAutomatically = false
         m.showsBackgroundLocationIndicator = true
+        self.precise = true
         self.manager = m
       }
       self.manager?.requestWhenInUseAuthorization()
+      // Without "Always", iOS cannot start updates from the background: keep a cheap session alive from now on.
+      if self.manager?.authorizationStatus != .authorizedAlways { self.holdLocation() }
+    }
+    ble.kick(pid)
+    if ble.isReady(pid) { linkUp() }
+  }
+
+  private func linkUp() {
+    lock.withLock {
+      fix = nil  // drop coarse fixes from the idle session
+      lastSentFix = nil
+    }
+    DispatchQueue.main.async {
+      self.applyAccuracy(true)
       self.manager?.startUpdatingLocation()
     }
     gq.async {
@@ -135,6 +161,39 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
       t.resume()
       self.timer = t
     }
+  }
+
+  private func linkDown() {
+    gq.async {
+      self.timer?.cancel()
+      self.timer = nil
+    }
+    DispatchQueue.main.async {
+      guard let m = self.manager else { return }
+      if m.authorizationStatus == .authorizedAlways { m.stopUpdatingLocation() } else { self.holdLocation() }
+    }
+    lock.withLock {
+      fix = nil
+      lastSentFix = nil
+    }
+  }
+
+  /// Main thread. Kilometer accuracy with a 500 m filter: almost free, and it keeps the background session alive
+  /// so the link coming up while the app is in the background can switch to precise updates.
+  private func holdLocation() {
+    guard let m = manager else { return }
+    precise = false
+    m.desiredAccuracy = kCLLocationAccuracyKilometer
+    m.distanceFilter = 500
+    m.startUpdatingLocation()
+  }
+
+  /// Main thread. Best without filter until a good fix arrives, then 10 m with a 10 m filter.
+  private func applyAccuracy(_ on: Bool) {
+    guard let m = manager, precise != on else { return }
+    precise = on
+    m.desiredAccuracy = on ? kCLLocationAccuracyBest : kCLLocationAccuracyNearestTenMeters
+    m.distanceFilter = on ? kCLDistanceFilterNone : 10
   }
 
   func stop() async {
@@ -149,7 +208,10 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
       self.manager = nil
     }
     await goodbye(pid)
-    lock.withLock { fix = nil }
+    lock.withLock {
+      fix = nil
+      lastSentFix = nil
+    }
   }
 
   private func goodbye(_ pid: UUID?) async {
@@ -172,16 +234,17 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
         fix = l
       }
     }
+    // a good fix: let the GPS idle until the next 10 m
+    if precise, let l = locations.last, l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 50 { applyAccuracy(false) }
   }
 
   // MARK: Link
 
-  /// Every 5 s on gq: connect, handshake, or send.
+  /// Every 5 s on gq while the link is up: handshake, or send when due.
   private func tick() {
     guard enabled, let pid = id else { return }
     guard ble.isReady(pid) else {
       lock.withLock { handshaken = false }
-      ble.kick(pid)
       return
     }
     let (shaken, running) = lock.withLock { (handshaken, busy) }
@@ -222,15 +285,26 @@ final class Gps: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
   }
 
   private func send() async throws {
-    let (loc, tz) = lock.withLock { (fix, tzVariant) }
-    guard let loc, -loc.timestamp.timeIntervalSinceNow < 60 else { return }
+    let (loc, tz, prev, last) = lock.withLock { (fix, tzVariant, lastSentFix, lastSent) }
+    guard let loc else { return }
+    // A still phone gets no new fix with the 10 m filter: keep re-sending the last one as keepalive up to 120 s.
+    guard -loc.timestamp.timeIntervalSinceNow < 120 else {
+      DispatchQueue.main.async { self.applyAccuracy(true) }  // stale: ask for a fresh, precise fix
+      return
+    }
+    let moved = prev.map { loc.distance(from: $0) >= 10 } ?? true
+    let due = last.map { -$0.timeIntervalSinceNow >= 30 } ?? true
+    guard moved || due else { return }
     let zone = TimeZone.current
     let dst = zone.daylightSavingTimeOffset(for: loc.timestamp)
     let packet = LocationPacket.build(
       lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, utc: loc.timestamp,
       stdOffsetMinutes: (zone.secondsFromGMT(for: loc.timestamp) - Int(dst)) / 60, dstMinutes: Int(dst) / 60, withTimeZone: tz)
     try await ble.write("DD11", packet)
-    lock.withLock { lastSent = Date() }
+    lock.withLock {
+      lastSent = Date()
+      lastSentFix = loc
+    }
     emit(connected: true)
   }
 }

@@ -31,6 +31,8 @@ export type Photo = {
   immichAssetId: string | null;
   immichEditAssetId: string | null;
   sha1: string | null;
+  /** Epoch ms the file was last seen on the camera card; null = not known to be there. */
+  cameraSeenAt: number | null;
   createdAt: string;
   /** Smart-culling results (CONTRACTS.md §9); null/absent = not analysed yet. */
   culling?: Culling | null;
@@ -100,7 +102,12 @@ ALTER TABLE photos ADD COLUMN burst_best INTEGER;
 CREATE INDEX photos_burst_id ON photos(burst_id);
 `;
 
-const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2];
+// 3: where a photo is stored (CONTRACTS §3)
+const SCHEMA_V3 = `
+ALTER TABLE photos ADD COLUMN camera_seen_at INTEGER;
+`;
+
+const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
 
 export async function migrate(db: SQLiteDatabase) {
   await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
@@ -161,6 +168,7 @@ export const rowToPhoto = (r: PhotoRow): Photo => ({
   immichAssetId: r.immich_asset_id,
   immichEditAssetId: r.immich_edit_asset_id,
   sha1: r.sha1,
+  cameraSeenAt: r.camera_seen_at ?? null,
   createdAt: r.created_at,
   culling:
     r.analysis_version == null || r.analysis_version < 1

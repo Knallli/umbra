@@ -131,6 +131,11 @@ public class CameraLinkModule: Module {
       Gps.shared.status()
     }
 
+    // Asks the system to connect to the camera whenever it is on, without waiting; `onBle` then reports it.
+    AsyncFunction("bleWatch") { (id: String) async throws in
+      Ble.shared.kick(try Self.uuid(id))
+    }
+
     AsyncFunction("disconnect") { () async in
       // An in-flight operation is aborted; an idle link gets a polite CloseSession first.
       let busy = self.lock.withLock { self.inflight > 0 }

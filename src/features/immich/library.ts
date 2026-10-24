@@ -1,7 +1,7 @@
 import { File } from 'expo-file-system';
 import { isKnown } from '@/features/import/plan';
 import { kindOf } from '@/features/import/scan';
-import { createSession, dropImmichDuplicates, existingKeys, finishSession, getPhoto, hiddenImmichIds, insertPhoto, knownImmichIds, pairOrphans, patchPhoto } from '@/features/library/repo';
+import { cameraOnlyKeys, createSession, dropImmichDuplicates, existingKeys, findPhotoByFile, finishSession, getPhoto, hiddenImmichIds, insertPhoto, knownImmichIds, pairOrphans, patchPhoto } from '@/features/library/repo';
 import { bumpLibrary } from '@/features/library/store';
 import { getSettings } from '@/features/settings/settings';
 import { newId, type Photo } from '@/lib/db';
@@ -32,7 +32,7 @@ export function assetToPhoto(a: ImmichSearchAsset, sessionId: string, thumbUri: 
       latitude: x.latitude ?? undefined, longitude: x.longitude ?? undefined,
     },
     rating: Math.max(0, x.rating ?? 0), flag: null, recipe: null, editedAt: null, editUri: null, photosAssetId: null,
-    immichAssetId: a.id, immichEditAssetId: null, sha1: base64ToHex(a.checksum), createdAt: new Date().toISOString(),
+    immichAssetId: a.id, immichEditAssetId: null, sha1: base64ToHex(a.checksum), cameraSeenAt: null, createdAt: new Date().toISOString(),
   };
 }
 
@@ -51,11 +51,15 @@ async function sync(): Promise<{ added: number; skipped?: 'noUrl' | NonNullable<
   await dropImmichDuplicates();
   const client = await getClient();
   const assets = await client.search({ model: CAMERA_MODEL, withExif: true });
-  const [ids, hidden, keys] = await Promise.all([knownImmichIds(), hiddenImmichIds(), existingKeys()]);
-  const fresh = assets.filter(
-    (a) => !a.isTrashed && !ids.has(a.id) && !hidden.has(a.id) && !UMBRA_EDIT.test(a.originalFileName) &&
-      !isKnown(keys, { name: a.originalFileName, size: a.exifInfo?.fileSizeInByte ?? 0, mtime: Date.parse(a.fileModifiedAt) }),
-  );
+  const [ids, hidden, keys, previews] = await Promise.all([knownImmichIds(), hiddenImmichIds(), existingKeys(), cameraOnlyKeys()]);
+  const candidates = assets.filter((a) => !a.isTrashed && !ids.has(a.id) && !hidden.has(a.id) && !UMBRA_EDIT.test(a.originalFileName));
+  const keyOf = (a: (typeof assets)[number]) => ({ name: a.originalFileName, size: a.exifInfo?.fileSizeInByte ?? 0, mtime: Date.parse(a.fileModifiedAt) });
+  // a thumbnail-only camera row whose file Immich has: link it, so the original survives a formatted card
+  for (const a of candidates.filter((x) => isKnown(previews, keyOf(x)))) {
+    const row = await findPhotoByFile(keyOf(a));
+    if (row && !row.localUri && !row.immichAssetId) await patchPhoto(row.id, { immichAssetId: a.id, sha1: row.sha1 ?? base64ToHex(a.checksum) });
+  }
+  const fresh = candidates.filter((a) => !isKnown(keys, keyOf(a)));
   if (!fresh.length) {
     await pairOrphans();
     return { added: 0 };

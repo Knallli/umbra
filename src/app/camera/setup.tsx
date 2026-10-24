@@ -12,7 +12,7 @@ import { PressableScale } from '@/components/PressableScale';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { Pulse } from '@/components/Pulse';
 import { color, motion, radius, space, tile, type } from '@/design/tokens';
-import { cameraErrorMessage } from '@/features/camera/errors';
+import { cameraErrorHint, cameraErrorMessage } from '@/features/camera/errors';
 import { closeCamera, connectCamera } from '@/features/camera/session';
 import { useCamera } from '@/features/camera/store';
 import { deleteCameraCredentials, getCameraCredentials, setCameraCredentials, useSettings, type Settings } from '@/features/settings/settings';
@@ -30,6 +30,7 @@ export default function CameraSetup() {
   const [mode, setMode] = useState<Mode>(useSettings.getState().settings.camera.mode);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [errorHint, setErrorHint] = useState<string | null>(null);
 
   // BLE
   const [cameras, setCameras] = useState<BleCamera[] | null>(null);
@@ -46,11 +47,13 @@ export default function CameraSetup() {
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
     setError('');
+    setErrorHint(null);
     try {
       await fn();
     } catch (e) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setError(cameraErrorMessage(e));
+      setErrorHint(cameraErrorHint(e));
     } finally {
       setBusy('');
     }
@@ -206,12 +209,15 @@ export default function CameraSetup() {
               <Pulse symbol="camera.fill" tint={tile.camera} />
               <Text style={styles.lead}>{de.camera.prepareLead}</Text>
               <Steps steps={mode === 'smartphone' ? de.camera.smartphoneSteps : de.camera.pcSteps} />
+              <Text style={styles.caption}>{de.camera.prepareHints[mode]}</Text>
+              <Text style={styles.caption}>{de.camera.menuHint}</Text>
             </>
           )}
 
           {stage === 'connect' && mode === 'smartphone' && (
             <>
               <Pulse symbol="antenna.radiowaves.left.and.right" tint={tile.camera} active={!!busy} />
+              <Text style={[styles.caption, { textAlign: 'center' }]}>{de.camera.connectHints.smartphone}</Text>
               {busy ? (
                 <Text style={[styles.lead, { textAlign: 'center' }]} accessibilityLiveRegion="polite">
                   {busy === de.camera.pairing ? de.camera.pairingHint : busy}
@@ -244,6 +250,7 @@ export default function CameraSetup() {
           {stage === 'connect' && mode === 'pcRemote' && !fingerprint && (
             <>
               <Text style={styles.lead}>{de.camera.pcLead}</Text>
+              <Text style={styles.caption}>{de.camera.connectHints.pcRemote}</Text>
               <PrimaryButton testID="setup-scan" variant="secondary" label={busy === de.camera.scanning ? busy : de.camera.scanNetwork} busy={busy === de.camera.scanning} onPress={() => void searchHosts()} />
               {hosts?.length === 0 && <Text style={styles.caption}>{de.camera.noHosts}</Text>}
               {hosts?.map((h) => (
@@ -286,15 +293,20 @@ export default function CameraSetup() {
                     <Switch testID="setup-gps" accessibilityLabel={de.camera.gpsOffer} value={gps} onValueChange={(v) => void toggleGps(v)} trackColor={{ true: color.accent, false: color.surfaceRaised }} />
                   </View>
                   <Text style={styles.caption}>{de.camera.gpsHint}</Text>
+                  <Text style={styles.caption}>{de.settings.gpsMenuHint}</Text>
                 </View>
               )}
+              <Text style={[styles.caption, { textAlign: 'center' }]}>{de.camera.doneHint}</Text>
             </>
           )}
 
           {!!error && (
             <View style={styles.errorBox} accessibilityLiveRegion="polite">
               <SymbolView name="exclamationmark.triangle.fill" size={18} tintColor={color.danger} />
-              <Text style={[styles.body, { color: color.danger, flex: 1 }]} testID="setup-error">{error}</Text>
+              <View style={{ flex: 1, gap: space.xxs }}>
+                <Text style={[styles.body, { color: color.danger }]} testID="setup-error">{error}</Text>
+                {!!errorHint && <Text style={styles.caption}>{errorHint}</Text>}
+              </View>
             </View>
           )}
         </Animated.View>

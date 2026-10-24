@@ -37,9 +37,11 @@ describe('update before load', () => {
 
 describe('camera settings', () => {
   it('defaults and validates the camera group', () => {
-    expect(DEFAULT_SETTINGS.camera).toEqual({ host: '', model: '', auth: 'ssh', fingerprint: '', guid: '', importRaw: true, mode: 'smartphone', bleId: '', gps: false });
+    expect(DEFAULT_SETTINGS.camera).toEqual({ host: '', model: '', auth: 'ssh', fingerprint: '', guid: '', importRaw: true, mode: 'smartphone', bleId: '', gps: false, autoPull: { mode: 'previews', trigger: 'open+ble', onlyNewSince: null, skipLowPower: true } });
     const bad = mergeSettings({ camera: { host: 5, auth: 'x', guid: 'nothex', importRaw: 'no', mode: 'x', bleId: 3, gps: 'on' } });
     expect(bad.camera).toEqual(DEFAULT_SETTINGS.camera);
+    expect(mergeSettings({ camera: { autoPull: { mode: 'x', trigger: 1, onlyNewSince: -5, skipLowPower: 'no' } } }).camera.autoPull).toEqual(DEFAULT_SETTINGS.camera.autoPull);
+    expect(mergeSettings({ camera: { autoPull: { mode: 'raw+jpeg', trigger: 'open', onlyNewSince: 5, skipLowPower: false } } }).camera.autoPull).toEqual({ mode: 'raw+jpeg', trigger: 'open', onlyNewSince: 5, skipLowPower: false });
     const ok = mergeSettings({ camera: { host: ' 10.0.0.2 ', auth: 'plain', guid: 'a'.repeat(32), importRaw: false, mode: 'pcRemote', bleId: 'B1', gps: true } });
     expect(ok.camera).toMatchObject({ host: '10.0.0.2', auth: 'plain', guid: 'a'.repeat(32), importRaw: false, mode: 'pcRemote', bleId: 'B1', gps: true });
   });

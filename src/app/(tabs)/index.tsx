@@ -7,6 +7,7 @@ import { ActionSheetIOS, Alert, SectionList, StyleSheet, Text, useWindowDimensio
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ActionButton } from '@/components/ActionButton';
+import { AutoPullPill } from '@/components/AutoPullPill';
 import { FilterChips } from '@/components/FilterChips';
 import { GlassBar } from '@/components/GlassBar';
 import { Icon } from '@/components/Icon';
@@ -272,6 +273,7 @@ export default function LibraryScreen() {
             ...(burst ? [{ id: 'burst', icon: 'square.stack' as const, label: de.library.burstTag(burst.size), a11y: de.library.clearBurst, onPress: () => setBurst(null) }] : []),
           ]}
         />
+        <AutoPullPill />
       </View>
 
       <SectionList

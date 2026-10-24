@@ -19,3 +19,14 @@ export function cameraErrorMessage(e: unknown): string {
 
 /** Set up when either path works: a BLE pairing (camera Wi-Fi) or a host with a confirmed fingerprint (home network). */
 export const isCameraSetUp = (c: Settings['camera']) => !!c.bleId || (!!c.host && !!c.fingerprint);
+
+/** What to try for an error `cameraErrorMessage` explains; null when there is no specific advice. */
+export function cameraErrorHint(e: unknown): string | null {
+  if (e instanceof CameraBusyError) return de.camera.errorHints.busy;
+  if (e instanceof NotPairedError) return de.camera.errorHints.notPaired;
+  if (e instanceof UnsupportedCameraError) return de.camera.errorHints.unsupported;
+  const text = e instanceof Error ? e.message : String(e);
+  const code = (e as { code?: unknown } | null)?.code;
+  const known = CODES.find((c) => c === code || text.includes(c));
+  return known ? de.camera.errorHints[known] : null;
+}

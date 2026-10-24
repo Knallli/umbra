@@ -1,6 +1,6 @@
 import { getDb } from '@/lib/db';
 import Storage from 'expo-sqlite/kv-store';
-import { dayKey, deletePhoto, dropImmichDuplicates, filterCounts, listPhotos, pairOrphans } from './repo';
+import { dayKey, deletePhoto, dropImmichDuplicates, filterCounts, listPhotos, markCameraSeen, pairOrphans } from './repo';
 
 jest.mock('@/lib/db', () => ({ getDb: jest.fn(), rowToPhoto: (r: object) => r, toRel: (u: string) => u }));
 jest.mock('@/lib/fs', () => ({ removeFile: jest.fn() }));
@@ -51,6 +51,24 @@ it('deletePhoto keeps a sibling from another source and only unpairs it', async 
   await deletePhoto('jpg');
   expect(getAllAsync.mock.calls[0][1]).toEqual(['jpg', 'immich-s']);
   expect(runAsync.mock.calls.map((c) => [c[0].split(' ')[0], c[1]])).toEqual([['UPDATE', ['jpg']], ['DELETE', ['jpg']]]);
+});
+
+it('markCameraSeen stamps rows whose file is on the card and clears rows whose file is gone', async () => {
+  const year = 400 * 24 * 3600_000;
+  const rows = [
+    { id: 'here', file_name: 'DSC1.JPG', file_size: 10, file_mtime: 1000, camera_seen_at: null },
+    { id: 'gone', file_name: 'DSC2.JPG', file_size: 10, file_mtime: 1000, camera_seen_at: 5 },
+    { id: 'never', file_name: 'DSC3.JPG', file_size: 10, file_mtime: 1000, camera_seen_at: null },
+    { id: 'reset', file_name: 'DSC1.JPG', file_size: 10, file_mtime: 1000 + year, camera_seen_at: 5 }, // same name, a year later
+  ];
+  const runAsync = jest.fn();
+  (getDb as jest.Mock).mockResolvedValue({ getAllAsync: async () => rows, runAsync, withTransactionAsync: async (fn: () => Promise<void>) => fn() });
+  await markCameraSeen([{ name: 'DSC1.JPG', size: 10, mtime: 2000 }], 99);
+  expect(runAsync.mock.calls.map((c) => [c[0], c[1]])).toEqual([
+    ['UPDATE photos SET camera_seen_at = ? WHERE id = ?', [99, 'here']],
+    ['UPDATE photos SET camera_seen_at = NULL WHERE id = ?', ['gone']],
+    ['UPDATE photos SET camera_seen_at = NULL WHERE id = ?', ['reset']],
+  ]);
 });
 
 it('filterCounts and listPhotos apply the type and album filter to the grid query', async () => {

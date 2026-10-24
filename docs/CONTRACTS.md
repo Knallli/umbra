@@ -183,7 +183,9 @@ photos(
   quality REAL NULL,                -- composite 0..1, see §9
   feature_print TEXT NULL,          -- '<revision>:<base64 float32 vector>'
   burst_id TEXT NULL,               -- shared by the members of a burst
-  burst_best INTEGER NULL           -- 1 on the best member of a burst
+  burst_best INTEGER NULL,          -- 1 on the best member of a burst
+  -- migration 3, storage locations
+  camera_seen_at INTEGER NULL       -- epoch ms the file was last seen on the camera card; NULL = not known to be there
 )
 albums(id TEXT PK, name TEXT, created_at TEXT)
 album_photos(album_id TEXT, photo_id TEXT, PRIMARY KEY(album_id, photo_id))
@@ -196,6 +198,9 @@ upload_queue(
 ```
 
 Uniqueness for de-dupe: same `(file_name, file_size)` and `file_mtime` within 36 h. FAT timestamps over USB and the camera's Wi-Fi timestamps differ by up to the camera/phone time-zone gap, so an exact mtime match would miss the same file across sources; name+size alone would swallow a new uncompressed ARW (constant size) after the file number resets.
+Storage locations (`src/features/library/storage.ts`): `storageOf(photo)` derives `{ camera, iphone, photos, cloud }` = `camera_seen_at` set, `local_uri` set, `photos_asset_id` set, `immich_asset_id` set. `storageLabel` gives "Nur Kamera", "Nur iPhone", "Nur Cloud", "iPhone + Cloud", "Kamera + iPhone", "Kamera + Cloud", "Überall". Photos is shown as a sub-hint, not as a place. `camera_seen_at` is set at camera import and refreshed whenever the card is listed (`listCatalog`): rows whose file (name+size, mtime within 36 h) is on the card get `now`, rows whose file is gone get NULL.
+Camera-only rows: automatic pull (§7) inserts rows with `local_uri` NULL, `camera_seen_at` set, thumb = preview = the camera's own thumbnail, in a session whose source is the camera model. Code that needs the file must go through `ensureOriginal` (never read `local_uri` blindly): the Immich upload queue, culling analysis and offload already skip rows without `local_uri`.
+Original sources (`ensureOriginal(photoId)`, `src/features/immich/offload.ts`), in order: the local file, Immich (`immich_asset_id` and `sha1` set; checksum verified), the camera card (`camera_seen_at` set; connects, downloads that one file, verifies size, fills `local_uri`, `sha1`, sharp thumb/preview, then Photos and Immich like an import). The first source that delivers wins. Failures throw `OriginalError` with `code` `notFound | unavailable | immichFailed | cameraFailed | checksum`; the UI maps them to German reasons. The editor always works on the original on the iPhone.
 RAW+JPEG pair: same base name (`DSC01234.ARW` + `DSC01234.JPG`) in one import → `pair_id` set on both; the grid shows the JPEG as the cover with a "RAW" badge, the editor uses the RAW.
 
 ## 4. Settings (`expo-sqlite/kv-store`, key `settings`, JSON) and secrets (`expo-secure-store`)
@@ -224,6 +229,12 @@ type Settings = {
     mode: 'smartphone' | 'pcRemote';              // default 'smartphone' (BLE + camera AP); 'pcRemote' = SSH on home Wi-Fi
     bleId: string;                                // CoreBluetooth peripheral identifier, '' = not paired
     gps: boolean;                                 // push iPhone location to the camera over BLE, default false
+    autoPull: {
+      mode: 'off' | 'previews' | 'jpeg' | 'raw' | 'raw+jpeg'; // default 'previews'; previews = thumbnail rows only, the others also pull originals
+      trigger: 'open' | 'open+ble';               // default 'open+ble'
+      onlyNewSince: number | null;                // epoch ms, ignore shots created before; null = everything not yet known
+      skipLowPower: boolean;                      // default true; reserved: not enforced until expo-battery is installed
+    };
   };
 };
 ```
@@ -300,12 +311,14 @@ startCameraWifi(id: string): Promise<{ ssid: string; password: string }>; // CC0
 joinCameraWifi(ssid: string, password: string): Promise<string>; // NEHotspotConfiguration, waits for SSID + gateway, returns gateway IPv4
 leaveCameraWifi(ssid: string): Promise<void>;        // removeConfiguration
 gpsStart(id: string): Promise<void>;                 // native, survives background and relaunch (state restoration)
+bleWatch(id: string): Promise<void>;                 // connection request to the camera without waiting; `onBle` reports it
 gpsStop(): Promise<void>;
 gpsStatus(): Promise<{ enabled: boolean; connected: boolean; lastSentAt: number | null; cameraEnabled: boolean | null; permission: 'unknown' | 'denied' | 'whenInUse' | 'always' }>;
 // events: onBle { id, connected }, onGps { connected, lastSentAt, error? }
 ```
 - Errors: `ERR_BLE_OFF` (Bluetooth off/unauthorized), `ERR_BLE_TIMEOUT`, `ERR_BLE_PAIRING`, `ERR_WIFI_START`, `ERR_WIFI_JOIN`.
 - GPS runs fully native (CLLocationManager + CoreBluetooth); the peripheral id and enabled flag persist in UserDefaults so it resumes without JS.
+- GPS is energy-efficient: location updates run only while the BLE link to the camera is up. Accuracy is Best until a fix with horizontalAccuracy <= 50 m arrives (and again when the fix is older than 120 s; a still phone gets no new fix with the filter, so the last fix is re-sent as keepalive up to that age), then NearestTenMeters with a 10 m distance filter and `.otherNavigation`. DD11 goes out when the position moved >= 10 m since the last sent fix, otherwise every 30 s as keepalive. While the link is down the updates stop only with "Always" permission; with "When In Use" iOS cannot start them from the background, so a cheap session (Kilometer accuracy, 500 m filter) keeps running and switches to the precise mode when the link comes up.
 
 ### TS layer (`src/features/camera`)
 
@@ -324,6 +337,24 @@ thumbnail(c: CameraContent, f: CameraFile): Promise<string>;  // 0x923E type 1, 
 - PC Remote setup saves host/fingerprint/credentials, tests with `connectCamera({ homeOnly: true })` and restores the previous setup on failure.
 - Home first: tried when `host` is set and the phone is on Wi-Fi (always when there is no `bleId`). Only `ERR_TIMEOUT`/`ERR_IO` fall back to camera Wi-Fi; `ERR_HOSTKEY`/`ERR_AUTH` are thrown. `settings.camera.mode` is only the mode last set up.
 - While on the camera Wi-Fi, uploads pause (`offline`; with `immich.wifiOnly` off iOS may route them over cellular, but failed attempts would burn the retry budget); leaving it kicks the queue.
+
+Automatic pull (`autopull.ts`, `pullPlan.ts`, `previews.ts`, `originals.ts`; ADR 0012):
+
+```ts
+planAutoPull(contents, known, haveOriginal, mode, since): { previews: CameraContent[]; originals: CameraFile[] }; // pure
+runAutoPull(reason: 'open' | 'ble'): Promise<void>;   // single-flight, cooldown 2 min (open) / 20 s (ble)
+startAutoPull(): () => void;                           // app active + BLE `connected` event for settings.camera.bleId
+withCamera(fn, { homeOnly? }): Promise<T>;             // serialized session lane; reuses an open session, else connects and closes
+fetchFromCamera(photo, onProgress?): Promise<string>;  // one original for ensureOriginal
+```
+- A pass lists the card (`listCatalog`), then inserts thumbnail rows for shots without a row (newest first), then, in the jpeg/raw modes, downloads originals for rows without one (newest first). Files with a row or an original are skipped, so an aborted pass resumes.
+- `since` = max(`onlyNewSince`, watermark). The watermark (kv `camera.pullWatermark`) is the newest shot of the last complete pass, held back before failed shots; photos deleted in Umbra do not come back. Rows that already exist are still upgraded to originals regardless of `since`.
+- `open` never joins the camera Wi-Fi (home network only, `connectCamera({ homeOnly: true })`, an unreachable camera is silent); `ble` (camera just switched on while the app is open) may join it. No pass starts while another session (card browser) is open. Immich uploads pause on the camera Wi-Fi as before.
+- First run: with no watermark stored yet (and no `onlyNewSince`), the watermark starts at the newest shot on the card, so only shots taken afterwards come in.
+- Import vs. thumbnail rows: the USB/Wi-Fi import and the card browser treat only files with a local original or an Immich copy as already imported. A file that matches a thumbnail row completes that row (`adoptOriginal`) instead of inserting one. The Immich library sync links a thumbnail row to a matching Immich asset (`immich_asset_id`, `sha1`).
+- Download integrity (camera and import): copy size must equal the card's size, and `Engine.readMetadata` must decode the file before `local_uri` is set; otherwise the copy is deleted and the row is left as it was. After that, thumbnails, Photos and Immich are best effort.
+- `ensureOriginal`/`fetchFromCamera` abort a running pass (`stopAutoPull`) and wait for it; `pullOriginal` re-reads the row inside the session lane.
+- The library shows a status pill with cancel; the pass aborts the download with `disconnect()`.
 
 Wi-Fi import entries: `folder` = parent directory from `path` (e.g. `100MSDCF`), `mtime` = `modified`, `fetch(dest)` = `download(...)`. Without `importRaw`, `.ARW` files are left out before planning.
 
