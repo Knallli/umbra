@@ -7,6 +7,11 @@ export type Grading = { shadows: GradeWheel; midtones: GradeWheel; highlights: G
 export type MaskAdjust = { exposure: number; contrast: number; clarity: number; saturation: number; temperature: number };
 /** Local adjustments on the detected subject (fg) and everything else (bg). */
 export type Subject = { fg: MaskAdjust; bg: MaskAdjust & { blur: number } };
+export type MaskPrompt = { x: number; y: number; positive: boolean }; // normalized, top-left, relative to the uncropped image
+/** A tap-to-select mask (SAM prompts) with its own adjustments. */
+export type Mask = { id: string; name: string; prompts: MaskPrompt[]; invert: boolean; feather: number; adjust: MaskAdjust };
+export const MAX_MASKS = 8;
+export const MAX_PROMPTS = 12;
 
 export type Recipe = {
   version: 2;
@@ -32,6 +37,7 @@ export type Recipe = {
   hsl: Record<HslBand, { h: number; s: number; l: number }>;
   grading: Grading;
   subject: Subject | null;
+  masks?: Mask[]; // absent in stored recipes from before tap-to-select masks = none
   crop: Crop | null;
 };
 
@@ -60,6 +66,7 @@ export const NEUTRAL_RECIPE: Recipe = {
   hsl: Object.fromEntries(HSL_BANDS.map((b) => [b, zeroBand()])) as Recipe['hsl'],
   grading: { shadows: zeroWheel(), midtones: zeroWheel(), highlights: zeroWheel(), balance: 0 },
   subject: null,
+  masks: [],
   crop: null,
 };
 
@@ -85,6 +92,27 @@ function clampMask(m: Partial<MaskAdjust> | undefined): MaskAdjust {
   return out;
 }
 
+function clampMasks(masks: unknown): Mask[] {
+  if (!Array.isArray(masks)) return [];
+  const seen = new Set<string>();
+  const out: Mask[] = [];
+  for (const m of masks as Partial<Mask>[]) {
+    if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !m.id || seen.has(m.id)) continue;
+    const prompts = (Array.isArray(m.prompts) ? m.prompts : [])
+      .filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+      .slice(0, MAX_PROMPTS)
+      .map((p) => ({ x: clamp(p.x, 0, 1), y: clamp(p.y, 0, 1), positive: p.positive !== false }));
+    if (!prompts.some((p) => p.positive)) continue; // a mask needs at least one positive point
+    seen.add(m.id);
+    out.push({
+      id: m.id, name: typeof m.name === 'string' ? m.name : '', prompts, invert: m.invert === true,
+      feather: clamp(m.feather, 0, 100), adjust: clampMask(m.adjust),
+    });
+    if (out.length === MAX_MASKS) break;
+  }
+  return out;
+}
+
 /** Also upgrades stored version-1 recipes: missing fields become neutral. */
 export function clampRecipe(r: Recipe): Recipe {
   const hsl = {} as Recipe['hsl'];
@@ -107,6 +135,7 @@ export function clampRecipe(r: Recipe): Recipe {
       balance: clamp(g?.balance, -100, 100),
     },
     subject: s ? { fg: clampMask(s.fg), bg: { ...clampMask(s.bg), blur: clamp(s.bg?.blur, 0, 100) } } : null,
+    masks: clampMasks(r.masks),
     crop: c && {
       x: clamp(c.x, 0, 1 - cw), y: clamp(c.y, 0, 1 - ch), w: cw, h: ch,
       angle: clamp(c.angle, -45, 45),
@@ -131,12 +160,14 @@ export function isNeutral(r: Recipe): boolean {
     c.curve.every(([x, y]) => x === y) &&
     HSL_BANDS.every((b) => c.hsl[b].h === 0 && c.hsl[b].s === 0 && c.hsl[b].l === 0) &&
     (['shadows', 'midtones', 'highlights'] as const).every((w) => c.grading[w].sat === 0) &&
-    c.subject === null
+    c.subject === null &&
+    c.masks!.length === 0
   );
 }
 
-/** A preset carries everything except the crop, which stays with the photo. */
+/** A preset carries everything except the crop and the masks, which are specific to the photo. */
 export const applyPreset = (recipe: Recipe, preset: Recipe): Recipe => ({
   ...mergeRecipe(NEUTRAL_RECIPE, preset),
   crop: recipe.crop,
+  masks: recipe.masks ?? [],
 });

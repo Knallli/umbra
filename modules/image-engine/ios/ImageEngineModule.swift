@@ -52,6 +52,21 @@ struct SubjectValue: Record {
   @Field var bg: MaskAdjustValue = MaskAdjustValue()
 }
 
+struct MaskPromptValue: Record {
+  @Field var x: Double = 0
+  @Field var y: Double = 0
+  @Field var positive: Bool = true
+}
+
+struct MaskValue: Record {
+  @Field var id: String = ""
+  @Field var name: String = ""
+  @Field var prompts: [MaskPromptValue] = []
+  @Field var invert: Bool = false
+  @Field var feather: Double = 0
+  @Field var adjust: MaskAdjustValue = MaskAdjustValue()
+}
+
 struct SubjectOptions: Record {
   @Field var maxDimension: Double?
 }
@@ -80,6 +95,7 @@ struct RecipeValue: Record {
   @Field var hsl: [String: HslValue] = [:]
   @Field var grading: GradingValue = GradingValue()
   @Field var subject: SubjectValue?
+  @Field var masks: [MaskValue] = []
   @Field var crop: CropValue?
 }
 
@@ -118,6 +134,32 @@ public class ImageEngineModule: Module {
     AsyncFunction("subjectMask") { (src: String, opts: SubjectOptions?) -> [String: Any]? in
       try Subject.maskFile(src: src, maxDimension: opts?.maxDimension ?? 1600)
     }.runOnQueue(Self.queue)
+
+    Events("onModelProgress")
+
+    AsyncFunction("maskEncode") { (src: String) in
+      try Masks.encode(src: src)
+    }.runOnQueue(Self.queue)
+
+    AsyncFunction("maskFromPrompts") { (src: String, prompts: [MaskPromptValue]) -> [String: Any]? in
+      try Masks.file(src: src, prompts: prompts)
+    }.runOnQueue(Self.queue)
+
+    AsyncFunction("modelStatus") { (spec: ModelSpecValue) -> [String: Any] in
+      try ModelStore.status(spec)
+    }
+
+    AsyncFunction("downloadModel") { (spec: ModelSpecValue) in
+      try await ModelStore.download(spec) { [weak self] written, total in
+        self?.sendEvent("onModelProgress", ["id": spec.id, "written": written, "total": total])
+      }
+    }
+
+    AsyncFunction("cancelModelDownload") { (id: String) in ModelStore.cancel(id) }
+
+    AsyncFunction("deleteModel") { (id: String) in
+      try Self.queue.sync { try ModelStore.delete(id) }
+    }
 
     AsyncFunction("analyze") { (src: String) -> [String: Any] in
       try Culling.run(src: src)

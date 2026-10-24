@@ -13,6 +13,9 @@ export type Aspect = 'free' | 'original' | '1:1' | '4:5' | '3:2' | '16:9';
 export type GradeWheel = { hue: number; sat: number }; // hue 0..360, sat 0..100
 export type MaskAdjust = { exposure: number; contrast: number; clarity: number; saturation: number; temperature: number };
 // exposure -3..3 EV, others -100..100
+export type MaskPrompt = { x: number; y: number; positive: boolean }; // normalized 0..1, top-left origin, relative to the uncropped image
+export type Mask = { id: string; name: string; prompts: MaskPrompt[]; invert: boolean; feather: number; adjust: MaskAdjust };
+// tap-to-select mask (SAM 2.1, ADR 0010). feather 0..100. 1..12 prompts, at least one positive. Max 8 masks per recipe.
 
 export type Recipe = {
   version: 2;          // version-1 recipes are upgraded by clampRecipe (missing fields = neutral)
@@ -38,13 +41,14 @@ export type Recipe = {
   hsl: Record<HslBand, { h: number; s: number; l: number }>; // each -100..100
   grading: { shadows: GradeWheel; midtones: GradeWheel; highlights: GradeWheel; balance: number }; // balance -100..100
   subject: { fg: MaskAdjust; bg: MaskAdjust & { blur: number } } | null; // local edits on the detected subject / background, blur 0..100
+  masks?: Mask[];      // tap-to-select masks, applied in order after `subject`; absent in recipes stored before them = none
   crop: { x: number; y: number; w: number; h: number; angle: number; aspect: Aspect } | null;
   // x,y,w,h normalized 0..1 relative to the straightened image; angle in degrees -45..45
 };
 ```
 
 Exports: `NEUTRAL_RECIPE`, `NEUTRAL_MASK`, `SLIDER_RANGE`, `SLIDER_KEYS`, `isNeutral(r)`, `mergeRecipe(base, partial)`, `clampRecipe(r)`.
-A preset applies everything except `crop`.
+`clampRecipe` normalises `masks` (drops entries without id or positive prompt and duplicate ids, caps 8 masks / 12 prompts, clamps coordinates and sliders). A preset applies everything except `crop` and `masks` (masks are specific to one photo); `isNeutral` is false while masks exist.
 
 ## 2. Native module `image-engine` (`modules/image-engine`)
 
@@ -72,6 +76,17 @@ type SubjectMask = {
   box: { x: number; y: number; w: number; h: number }; // normalized, top-left origin, uncropped image
 };
 readMetadata(srcUri: string): Promise<PhotoMetadata>;
+
+// Tap-to-select masks and on-demand models (ADR 0010)
+maskEncode(srcUri: string): Promise<void>;   // SAM image encoder, once per source+mtime (cached, last 2); rejects ERR_MODEL_MISSING without the model
+maskFromPrompts(srcUri: string, prompts: MaskPrompt[]): Promise<SubjectMask | null>; // prompt decoder, cheap per tap; PNG <= 768 px, null = nothing selected
+type ModelStatus = { state: 'missing' | 'partial' | 'ready'; bytes: number; total: number }; // bytes on disk, total download size
+modelStatus(id: string): Promise<ModelStatus>;
+downloadModel(id: string): Promise<void>;    // resumes a partial download; verifies sha256 per file, compiles once; rejects ERR_CANCELLED | ERR_DOWNLOAD | ERR_CHECKSUM
+cancelModelDownload(id: string): Promise<void>; // keeps the partial files for resume
+deleteModel(id: string): Promise<void>;
+onModelProgress(listener: ({ id, written, total }) => void): EventSubscription; // bytes, throttled to 10/s
+// Manifest: modules/image-engine/models.json { models: [{ id, name, version, license, source, packages, files: [{ path, url, sha256, bytes }] }] }, exported as MODELS.
 analyze(srcUri: string): Promise<PhotoAnalysis>; // culling signals, see below and docs/adr/0009-smart-culling.md
 
 // Native view (same render path as render(), no files): <ImageEngineView/>
@@ -117,6 +132,7 @@ type PhotoMetadata = {
   3. Tone: whites, blacks, contrast, user curve in one 1D LUT on gamma-encoded values.
   4. Colour: HSL cube → grading cube (3 wheels, luminance-weighted, `balance` shifts the split) → vibrance → saturation. Cubes are defined in Display P3 and extrapolate, so wide-gamut and HDR values are not clipped.
   5. Subject: if `subject` is set and a mask exists, the image is adjusted twice (fg, bg incl. blur) and blended with the feathered mask. No mask = skipped.
+  5b. Masks: for each `recipe.masks` entry with a non-neutral `adjust`, the mask is computed from its prompts (cache key source + mtime + prompts), upsampled from SAM's 256 px logits (bilinear, so edges keep sub-pixel position), inverted, feathered (Gaussian, `feather` 100 = 2 % of the short side) and used to blend the locally adjusted image over the image. Masks whose model is not downloaded are skipped (preview == export either way).
   6. Straighten + crop → vignette → sharpen → grain → resize → encode. Radii (clarity, sharpen, grain, blur) scale with the image size so preview and export match.
   Metadata (EXIF, GPS) is copied into the output, orientation reset to up.
 - HDR export (`hdr: true`, HEIF, RAW source): the recipe is rendered twice (decoder `extendedDynamicRangeAmount` 0 for the SDR base, 1 for the HDR image) and written with `CIContext.writeHEIFRepresentation(…, options: [.hdrImage: hdr])`, which stores an ISO gain map. See `docs/adr/0008-metal-preview-hdr-guided-filter.md`.
@@ -195,6 +211,10 @@ type Settings = {
 };
 ```
 Secrets: SecureStore keys `immich.apiKey`, `camera.user`, `camera.password`.
+
+## 4b. On-device models (ADR 0010)
+
+Not a setting: `Application Support/image-engine-models/<id>/` (excluded from the iCloud backup) holds `compiled/<package>.mlmodelc` and a `ready` marker with the manifest version. Settings → Import & Speicher → "KI-Modelle" lists each model with its size and a delete button. Models: `sam2.1-tiny` (80 MB, masks), `depth-anything-v2-small` (50 MB, reserved, no feature yet).
 
 ## 5. Immich
 

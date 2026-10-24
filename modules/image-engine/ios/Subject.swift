@@ -106,6 +106,13 @@ enum Subject {
     let url = Source.url(from: src)
     return try Source.withAccess(url) {
       guard let m = try entry(for: url) else { return nil }
+      return try pngFile(m, maxDimension: maxDimension)
+    }
+  }
+
+  /// Grayscale PNG in caches at `maxDimension` plus the box of `m`.
+  static func pngFile(_ m: MaskEntry, maxDimension: Double) throws -> [String: Any] {
+    do {
       let scale = maxDimension / Double(max(m.w, m.h))
       let ow = max(1, Int((Double(m.w) * scale).rounded())), oh = max(1, Int((Double(m.h) * scale).rounded()))
       let gray = CGColorSpaceCreateDeviceGray()

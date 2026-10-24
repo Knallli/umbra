@@ -61,7 +61,7 @@ A full app build from a fresh DerivedData takes ~10 min; an incremental module b
 - **Full app build only when installing** (to the simulator or iPhone), with the default DerivedData; JS-only changes never need a build (Metro Fast Refresh).
 - Don't `prebuild --clean` or `pod install` unless native dependencies or config plugins changed.
 - **Builds run in the foreground** with a long timeout (up to 600000 ms); an incremental app build fits easily. Never start a build in the background and then wait for it, and never "wait on a build log": if no xcodebuild process is running (`pgrep -fl xcodebuild`), there is nothing to wait for — continue.
-- Never `sleep` (not in commands, not in loops). Wait for real output.
+- Short `sleep` (a few seconds, e.g. waiting for a UI to settle) is fine; never long sleeps or sleep loops to wait for builds. Prefer real output.
 
 ## Structure
 

@@ -3,7 +3,7 @@ import {
   HSL_BANDS, NEUTRAL_MASK, NEUTRAL_RECIPE, SLIDER_RANGE, type MaskAdjust, type Recipe, type RecipePatch, type SliderKey, type Subject,
 } from './recipe';
 
-export type Tool = 'auto' | 'light' | 'color' | 'effects' | 'details' | 'grading' | 'curve' | 'subject' | 'crop' | 'looks';
+export type Tool = 'auto' | 'light' | 'color' | 'effects' | 'details' | 'grading' | 'curve' | 'subject' | 'masks' | 'crop' | 'looks';
 
 /** Workflow order, like a RAW developer: fix exposure first, then color, then finish. */
 export const TOOLS: { id: Tool; icon: SFSymbol }[] = [
@@ -15,6 +15,7 @@ export const TOOLS: { id: Tool; icon: SFSymbol }[] = [
   { id: 'grading', icon: 'circle.hexagongrid' },
   { id: 'curve', icon: 'chart.xyaxis.line' },
   { id: 'subject', icon: 'person.and.background.dotted' },
+  { id: 'masks', icon: 'hand.tap' },
   { id: 'crop', icon: 'crop.rotate' },
   { id: 'looks', icon: 'camera.filters' },
 ];
@@ -54,6 +55,8 @@ export function toolTouched(tool: Tool, r: Recipe): boolean {
       return !isIdentity(r.curve);
     case 'subject':
       return r.subject !== null;
+    case 'masks':
+      return (r.masks?.length ?? 0) > 0;
     case 'crop':
       return r.crop !== null;
     default:
@@ -74,6 +77,8 @@ export function toolReset(tool: Tool): RecipePatch {
       return { curve: NEUTRAL_RECIPE.curve };
     case 'subject':
       return { subject: null };
+    case 'masks':
+      return { masks: [] };
     case 'crop':
       return { crop: null };
     default:

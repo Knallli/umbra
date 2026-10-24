@@ -38,6 +38,32 @@ describe('recipe', () => {
     expect(r.crop).toEqual({ x: 0.5, y: 0.99, w: 0.5, h: 0.01, angle: 0, aspect: 'free' });
   });
 
+  it('clamps masks: bounds, max 8, duplicate ids, no positive point; old recipes have none', () => {
+    const mk = (id: string, over: object = {}) => ({
+      id, name: 'M', prompts: [{ x: 2, y: -1, positive: true }], invert: false, feather: 500,
+      adjust: { exposure: 9, contrast: 0, clarity: 0, saturation: 0, temperature: 0 }, ...over,
+    });
+    const ids = Array.from({ length: 12 }, (_, i) => `m${i}`);
+    const r = clampRecipe({
+      ...NEUTRAL_RECIPE,
+      masks: [...ids.map((id) => mk(id)), mk('m0'), mk('neg', { prompts: [{ x: 0.5, y: 0.5, positive: false }] })],
+    });
+    expect(r.masks).toHaveLength(8);
+    expect(r.masks![0]).toMatchObject({ prompts: [{ x: 1, y: 0, positive: true }], feather: 100, adjust: { exposure: 3 } });
+    expect(clampRecipe({ ...NEUTRAL_RECIPE, masks: [mk('a'), mk('a')] }).masks).toHaveLength(1);
+    expect(clampRecipe({ ...NEUTRAL_RECIPE, masks: [mk('n', { prompts: [{ x: 0.5, y: 0.5, positive: false }] })] }).masks).toEqual([]);
+    const { masks: _m, ...stored } = NEUTRAL_RECIPE;
+    expect(clampRecipe(stored as typeof NEUTRAL_RECIPE).masks).toEqual([]);
+    expect(isNeutral(mergeRecipe(NEUTRAL_RECIPE, { masks: [mk('a')] }))).toBe(false);
+  });
+
+  it('preset keeps the photo masks', () => {
+    const mask = { id: 'a', name: 'A', prompts: [{ x: 0.5, y: 0.5, positive: true }], invert: false, feather: 0, adjust: { exposure: 1, contrast: 0, clarity: 0, saturation: 0, temperature: 0 } };
+    const photo = mergeRecipe(NEUTRAL_RECIPE, { masks: [mask] });
+    const preset = mergeRecipe(NEUTRAL_RECIPE, { contrast: 20, masks: [{ ...mask, id: 'b' }] });
+    expect(applyPreset(photo, preset).masks).toEqual([mask]);
+  });
+
   it('preset applies everything except crop', () => {
     const crop = { x: 0.1, y: 0.1, w: 0.5, h: 0.5, angle: 3, aspect: '1:1' as const };
     const photo = mergeRecipe(NEUTRAL_RECIPE, { crop, exposure: 2, saturation: 40 });

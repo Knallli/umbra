@@ -1,10 +1,11 @@
-import { requireNativeModule, requireNativeView } from 'expo';
+import { requireNativeModule, requireNativeView, type EventSubscription } from 'expo';
 import { createElement } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 
-import type { Recipe } from './src/Recipe.types';
+import manifest from './models.json';
+import type { MaskPrompt, Recipe } from './src/Recipe.types';
 
-export type { Recipe, HslBand, CurvePoint, Aspect, GradeWheel, MaskAdjust } from './src/Recipe.types';
+export type { Recipe, HslBand, CurvePoint, Aspect, GradeWheel, MaskAdjust, Mask, MaskPrompt } from './src/Recipe.types';
 
 export type RenderOptions = {
   maxDimension?: number; // long edge in px; omit = full resolution
@@ -62,6 +63,19 @@ export type SubjectMask = {
   box: { x: number; y: number; w: number; h: number }; // normalized, top-left origin
 };
 
+export type ModelFile = { path: string; url: string; sha256: string; bytes: number };
+export type ModelSpec = { id: string; name: string; version: string; license: string; source: string; packages: string[]; files: ModelFile[] };
+export type ModelStatus = { state: 'missing' | 'partial' | 'ready'; bytes: number; total: number };
+export type ModelProgress = { id: string; written: number; total: number };
+
+/** On-demand ML models (`models.json`, ADR 0010). */
+export const MODELS = manifest.models as ModelSpec[];
+export const modelSpec = (id: string): ModelSpec => {
+  const m = MODELS.find((x) => x.id === id);
+  if (!m) throw new Error(`Unknown model ${id}`);
+  return m;
+};
+
 export type RenderedEvent = {
   aspect: number; // width / height of the drawn image
   width: number;
@@ -97,6 +111,13 @@ type ImageEngineNative = {
   subjectMask(srcUri: string, opts?: { maxDimension?: number }): Promise<SubjectMask | null>;
   readMetadata(srcUri: string): Promise<PhotoMetadata>;
   analyze(srcUri: string): Promise<PhotoAnalysis>;
+  maskEncode(srcUri: string): Promise<void>;
+  maskFromPrompts(srcUri: string, prompts: MaskPrompt[]): Promise<SubjectMask | null>;
+  modelStatus(spec: ModelSpec): Promise<ModelStatus>;
+  downloadModel(spec: ModelSpec): Promise<void>;
+  cancelModelDownload(id: string): Promise<void>;
+  deleteModel(id: string): Promise<void>;
+  addListener(event: 'onModelProgress', listener: (e: ModelProgress) => void): EventSubscription;
 };
 
 const native = requireNativeModule<ImageEngineNative>('ImageEngine');
@@ -128,4 +149,35 @@ export function readMetadata(srcUri: string): Promise<PhotoMetadata> {
 /** Culling signals (aesthetics, sharpness, faces, feature print) from a <= 1024 px decode; failing Vision steps are listed in `failed`. */
 export function analyze(srcUri: string): Promise<PhotoAnalysis> {
   return native.analyze(srcUri);
+}
+
+/** Runs the SAM image encoder for this source (cached per file + mtime); call before the first tap. Rejects `ERR_MODEL_MISSING` without the model. */
+export function maskEncode(srcUri: string): Promise<void> {
+  return native.maskEncode(srcUri);
+}
+
+/** Mask for tap prompts (normalized, top-left, uncropped image): grayscale PNG plus box, null if nothing is selected. */
+export function maskFromPrompts(srcUri: string, prompts: MaskPrompt[]): Promise<SubjectMask | null> {
+  return native.maskFromPrompts(srcUri, prompts);
+}
+
+export function modelStatus(id: string): Promise<ModelStatus> {
+  return native.modelStatus(modelSpec(id));
+}
+
+/** Downloads, verifies (sha256), compiles. Resumes a partial download. Rejects `ERR_CANCELLED`, `ERR_DOWNLOAD`, `ERR_CHECKSUM`. */
+export function downloadModel(id: string): Promise<void> {
+  return native.downloadModel(modelSpec(id));
+}
+
+export function cancelModelDownload(id: string): Promise<void> {
+  return native.cancelModelDownload(id);
+}
+
+export function deleteModel(id: string): Promise<void> {
+  return native.deleteModel(id);
+}
+
+export function onModelProgress(listener: (e: ModelProgress) => void): EventSubscription {
+  return native.addListener('onModelProgress', listener);
 }

@@ -5,7 +5,7 @@ import * as Engine from 'image-engine';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import Animated, { FadeIn, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSequence, withTiming } from 'react-native-reanimated';
+import Animated, { FadeIn, ZoomIn, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSequence, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GlassBar } from '@/components/GlassBar';
 import { IconButton } from '@/components/Icon';
@@ -15,6 +15,10 @@ import { CropOverlay } from '@/components/editor/CropOverlay';
 import { AutoPanel, type AutoState } from '@/components/editor/AutoPanel';
 import { GradingPanel } from '@/components/editor/GradingPanel';
 import { Histogram, type HistMode } from '@/components/editor/Histogram';
+import { MasksPanel } from '@/components/editor/MasksPanel';
+import { useMaskTool } from '@/components/editor/useMasks';
+import { ModelSheet } from '@/components/ModelSheet';
+import { SAM_ID } from '@/features/models/useModel';
 import { LooksPanel } from '@/components/editor/LooksPanel';
 import { SubjectPanel, type MaskStatus } from '@/components/editor/SubjectPanel';
 import { ColorPanel, CropPanel, CurvePanel, DetailsPanel, EffectsPanel, LightPanel } from '@/components/editor/ToolPanels';
@@ -72,7 +76,7 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
   const angle = recipe.crop?.angle ?? 0;
   const previewRecipe: Recipe = cropping
     ? { ...recipe, crop: angle ? { ...FULL_RECT, angle, aspect: 'free' } : null }
-    : tool === 'subject' ? { ...recipe, crop: null } : recipe;
+    : tool === 'subject' || tool === 'masks' ? { ...recipe, crop: null } : recipe;
   const previewKey = JSON.stringify(previewRecipe);
 
   // The native view renders the latest recipe itself (no files); keep the object stable while its content is unchanged.
@@ -111,6 +115,15 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
     } else maskOp.value = withTiming(0, { duration: motion.fast });
   }, [tool, mask, maskOp]);
 
+  // Tap-to-select masks: taps on the photo become SAM prompts (normalized to the uncropped image, which this tool shows in full).
+  const touch = useRef<{ t: number; x: number; y: number } | null>(null);
+  const masksTool = useMaskTool({ srcUri, recipe, dispatch, active: tool === 'masks' });
+  const overlayOp = useSharedValue(0);
+  const overlayStyle = useAnimatedStyle(() => ({ opacity: overlayOp.value }));
+  const overlayOn = tool === 'masks' && masksTool.showOverlay && !!masksTool.overlay && !masksTool.picking;
+  useEffect(() => {
+    overlayOp.value = withTiming(overlayOn ? 1 : 0, { duration: motion.base });
+  }, [overlayOn, overlayOp]);
   const rect: Rect = recipe.crop ?? FULL_RECT;
   const writeCrop = (r: Rect, a: number, asp: Aspect, commit: boolean) =>
     dispatch({ type: 'set', key: 'crop', value: isFull(r) && a === 0 ? null : { ...r, angle: a, aspect: asp }, commit });
@@ -321,6 +334,43 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
           </Animated.View>
         )}
 
+        {showBox && tool === 'masks' && (
+          // Raw touch events: a tap = touch that ends within 300 ms and 12 px of where it began (works without a responder grab).
+          <View
+            testID="mask-canvas"
+            style={fitBox}
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel={de.editor.masks.pickHint}
+            onTouchStart={(e) => {
+              touch.current = { t: Date.now(), x: e.nativeEvent.locationX, y: e.nativeEvent.locationY };
+            }}
+            onTouchEnd={(e) => {
+              const s = touch.current;
+              touch.current = null;
+              const { locationX: x, locationY: y } = e.nativeEvent;
+              if (s && Date.now() - s.t < 300 && Math.hypot(x - s.x, y - s.y) < 12) masksTool.tap(x / fitW, y / fitH);
+            }}
+          >
+            {masksTool.overlay && (
+              <Animated.View pointerEvents="none" accessibilityLabel={de.editor.masks.overlayLabel} style={[StyleSheet.absoluteFill, styles.mask, overlayStyle]}>
+                <View style={[StyleSheet.absoluteFill, { backgroundColor: masksTool.selected?.invert ? color.text : color.bg }]} />
+                <Image source={{ uri: masksTool.overlay }} contentFit="fill" transition={motion.base} style={[StyleSheet.absoluteFill, masksTool.selected?.invert && { mixBlendMode: 'difference' }]} />
+                <View style={[StyleSheet.absoluteFill, { backgroundColor: color.accent, mixBlendMode: 'multiply' }]} />
+              </Animated.View>
+            )}
+            {masksTool.selected?.prompts.map((p, i) => (
+              <Animated.View
+                key={`${masksTool.selected?.id}-${i}`}
+                pointerEvents="none"
+                entering={ZoomIn.duration(motion.base)}
+                accessibilityLabel={p.positive ? de.editor.masks.pointAdd : de.editor.masks.pointSubtract}
+                style={[styles.point, { left: p.x * fitW - 7, top: p.y * fitH - 7, backgroundColor: p.positive ? color.success : color.danger }]}
+              />
+            ))}
+          </View>
+        )}
+
         {histMode !== 'off' && !cropping && (
           <Animated.View entering={FadeIn.duration(motion.base)} style={[styles.hist, { left: (area.w - fitW) / 2 + space.sm, top: (area.h - fitH) / 2 + space.sm }]} pointerEvents="none">
             <Histogram data={hist} mode={histMode} />
@@ -392,6 +442,7 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
             {tool === 'grading' && <GradingPanel recipe={recipe} dispatch={dispatch} width={panelW} />}
             {tool === 'curve' && <CurvePanel recipe={recipe} dispatch={dispatch} size={curveSize} />}
             {tool === 'subject' && <SubjectPanel recipe={recipe} dispatch={dispatch} status={maskStatus} onShowMask={flashMask} />}
+            {tool === 'masks' && <MasksPanel tool={masksTool} dispatch={dispatch} />}
             {tool === 'crop' && (
               <CropPanel
                 aspect={aspect}
@@ -410,11 +461,12 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
                 onPick={pickLook}
                 onAmount={(v) => setLookAmount(v, false)}
                 onAmountCommit={() => dispatch({ type: 'commit' })}
-                onSave={(name) => void createPreset(name, { ...recipe, crop: null }).then(reload)}
+                onSave={(name) => void createPreset(name, { ...recipe, crop: null, masks: [] }).then(reload)}
               />
             )}
           </ScrollView>
         </Animated.View>
+        <ModelSheet id={SAM_ID} visible={masksTool.sheet} onClose={masksTool.closeSheet} onReady={masksTool.onReady} />
         <ToolBar tool={tool} onSelect={setTool} recipe={recipe} width={win.width} />
       </View>
     </View>
@@ -428,6 +480,7 @@ const styles = StyleSheet.create({
   compare: { position: 'absolute', right: space.sm, bottom: space.sm },
   histButton: { position: 'absolute', left: space.sm, bottom: space.sm },
   hist: { position: 'absolute' },
+  point: { position: 'absolute', width: 14, height: 14, borderRadius: radius.pill, borderWidth: 2, borderColor: color.text },
   mask: { mixBlendMode: 'screen', isolation: 'isolate' },
   sheet: { backgroundColor: color.surface, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg },
   header: { height: HEADER_H, paddingLeft: space.md, paddingRight: space.xs, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
