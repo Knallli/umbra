@@ -17,6 +17,14 @@ describe('mergeSettings', () => {
   });
 });
 
+describe('export settings', () => {
+  it('validates exportHdr (default off)', () => {
+    expect(DEFAULT_SETTINGS.exportHdr).toBe(false);
+    expect(mergeSettings({ exportHdr: 'yes' }).exportHdr).toBe(false);
+    expect(mergeSettings({ exportHdr: true }).exportHdr).toBe(true);
+  });
+});
+
 describe('update before load', () => {
   it('merges onto the stored settings instead of the defaults', async () => {
     (Storage.getItemAsync as jest.Mock).mockResolvedValue(JSON.stringify({ immich: { url: 'https://stored' } }));

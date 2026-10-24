@@ -2,38 +2,64 @@ export type HslBand = 'red' | 'orange' | 'yellow' | 'green' | 'aqua' | 'blue' | 
 export type CurvePoint = [x: number, y: number]; // both 0..1, sorted by x, always includes [0,0] and [1,1]
 export type Aspect = 'free' | 'original' | '1:1' | '4:5' | '3:2' | '16:9';
 export type Crop = { x: number; y: number; w: number; h: number; angle: number; aspect: Aspect };
+export type GradeWheel = { hue: number; sat: number }; // hue 0..360, sat 0..100
+export type Grading = { shadows: GradeWheel; midtones: GradeWheel; highlights: GradeWheel; balance: number };
+export type MaskAdjust = { exposure: number; contrast: number; clarity: number; saturation: number; temperature: number };
+/** Local adjustments on the detected subject (fg) and everything else (bg). */
+export type Subject = { fg: MaskAdjust; bg: MaskAdjust & { blur: number } };
 
 export type Recipe = {
-  version: 1;
+  version: 2;
   exposure: number; // EV, -3..3
   contrast: number;
   highlights: number;
   shadows: number;
   whites: number;
   blacks: number;
+  texture: number;
+  clarity: number;
+  dehaze: number;
   temperature: number;
   tint: number;
   vibrance: number;
   saturation: number;
+  sharpen: number; // 0..100, added on top of the decoder default
+  noise: number; // 0..100 luminance noise reduction
+  colorNoise: number; // 0..100
+  vignette: number; // -100 (dark) .. 100 (light), post-crop
+  grain: number; // 0..100
   curve: CurvePoint[]; // master RGB curve, 2..8 points
   hsl: Record<HslBand, { h: number; s: number; l: number }>;
+  grading: Grading;
+  subject: Subject | null;
   crop: Crop | null;
 };
 
 export const HSL_BANDS: HslBand[] = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
 const ASPECTS: Aspect[] = ['free', 'original', '1:1', '4:5', '3:2', '16:9'];
 
-export type SliderKey = 'exposure' | 'contrast' | 'highlights' | 'shadows' | 'whites' | 'blacks' | 'temperature' | 'tint' | 'vibrance' | 'saturation';
-export const SLIDER_KEYS: SliderKey[] = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'temperature', 'tint', 'vibrance', 'saturation'];
+/** Every plain numeric slider with its range. All are neutral at 0. */
+export const SLIDER_RANGE = {
+  exposure: [-3, 3], contrast: [-100, 100], highlights: [-100, 100], shadows: [-100, 100], whites: [-100, 100], blacks: [-100, 100],
+  texture: [-100, 100], clarity: [-100, 100], dehaze: [-100, 100],
+  temperature: [-100, 100], tint: [-100, 100], vibrance: [-100, 100], saturation: [-100, 100],
+  sharpen: [0, 100], noise: [0, 100], colorNoise: [0, 100], vignette: [-100, 100], grain: [0, 100],
+} as const satisfies Record<string, readonly [number, number]>;
+export type SliderKey = keyof typeof SLIDER_RANGE;
+export const SLIDER_KEYS = Object.keys(SLIDER_RANGE) as SliderKey[];
 
+const MASK_KEYS = ['exposure', 'contrast', 'clarity', 'saturation', 'temperature'] as const;
 const zeroBand = () => ({ h: 0, s: 0, l: 0 });
+const zeroWheel = (): GradeWheel => ({ hue: 0, sat: 0 });
+export const NEUTRAL_MASK: MaskAdjust = { exposure: 0, contrast: 0, clarity: 0, saturation: 0, temperature: 0 };
 
 export const NEUTRAL_RECIPE: Recipe = {
-  version: 1,
-  exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
-  temperature: 0, tint: 0, vibrance: 0, saturation: 0,
+  version: 2,
+  ...(Object.fromEntries(SLIDER_KEYS.map((k) => [k, 0])) as Record<SliderKey, number>),
   curve: [[0, 0], [1, 1]],
   hsl: Object.fromEntries(HSL_BANDS.map((b) => [b, zeroBand()])) as Recipe['hsl'],
+  grading: { shadows: zeroWheel(), midtones: zeroWheel(), highlights: zeroWheel(), balance: 0 },
+  subject: null,
   crop: null,
 };
 
@@ -51,6 +77,15 @@ function clampCurve(curve: unknown): CurvePoint[] {
   return [[0, 0], ...inner, [1, 1]];
 }
 
+const clampWheel = (w: Partial<GradeWheel> | undefined): GradeWheel => ({ hue: clamp(w?.hue, 0, 360), sat: clamp(w?.sat, 0, 100) });
+
+function clampMask(m: Partial<MaskAdjust> | undefined): MaskAdjust {
+  const out = { ...NEUTRAL_MASK };
+  for (const k of MASK_KEYS) out[k] = clamp(m?.[k], k === 'exposure' ? -3 : -100, k === 'exposure' ? 3 : 100);
+  return out;
+}
+
+/** Also upgrades stored version-1 recipes: missing fields become neutral. */
 export function clampRecipe(r: Recipe): Recipe {
   const hsl = {} as Recipe['hsl'];
   for (const b of HSL_BANDS) {
@@ -58,15 +93,22 @@ export function clampRecipe(r: Recipe): Recipe {
     hsl[b] = { h: clamp(v?.h, -100, 100), s: clamp(v?.s, -100, 100), l: clamp(v?.l, -100, 100) };
   }
   const c = r.crop;
+  const cw = clamp(c?.w, 0.01, 1), ch = clamp(c?.h, 0.01, 1);
+  const g = r.grading;
+  const s = r.subject;
   return {
     ...r,
-    version: 1,
-    exposure: clamp(r.exposure, -3, 3),
-    ...Object.fromEntries(SLIDER_KEYS.filter((k) => k !== 'exposure').map((k) => [k, clamp(r[k], -100, 100)])),
+    version: 2,
+    ...(Object.fromEntries(SLIDER_KEYS.map((k) => [k, clamp(r[k], SLIDER_RANGE[k][0], SLIDER_RANGE[k][1])])) as Record<SliderKey, number>),
     curve: clampCurve(r.curve),
     hsl,
+    grading: {
+      shadows: clampWheel(g?.shadows), midtones: clampWheel(g?.midtones), highlights: clampWheel(g?.highlights),
+      balance: clamp(g?.balance, -100, 100),
+    },
+    subject: s ? { fg: clampMask(s.fg), bg: { ...clampMask(s.bg), blur: clamp(s.bg?.blur, 0, 100) } } : null,
     crop: c && {
-      x: clamp(c.x, 0, 1), y: clamp(c.y, 0, 1), w: clamp(c.w, 0, 1), h: clamp(c.h, 0, 1),
+      x: clamp(c.x, 0, 1 - cw), y: clamp(c.y, 0, 1 - ch), w: cw, h: ch,
       angle: clamp(c.angle, -45, 45),
       aspect: ASPECTS.includes(c.aspect) ? c.aspect : 'free',
     },
@@ -87,7 +129,9 @@ export function isNeutral(r: Recipe): boolean {
     r.crop === null &&
     SLIDER_KEYS.every((k) => c[k] === 0) &&
     c.curve.every(([x, y]) => x === y) &&
-    HSL_BANDS.every((b) => c.hsl[b].h === 0 && c.hsl[b].s === 0 && c.hsl[b].l === 0)
+    HSL_BANDS.every((b) => c.hsl[b].h === 0 && c.hsl[b].s === 0 && c.hsl[b].l === 0) &&
+    (['shadows', 'midtones', 'highlights'] as const).every((w) => c.grading[w].sat === 0) &&
+    c.subject === null
   );
 }
 

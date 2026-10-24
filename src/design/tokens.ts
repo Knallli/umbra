@@ -16,3 +16,7 @@ export const type = {
   value: { fontSize: 13, fontWeight: '500', fontVariant: ['tabular-nums'] },
 } as const;
 export const motion = { fast: 120, base: 200, slow: 320 } as const; // ms, ease-out; sheets use springs
+/** Muted category tints for settings icon tiles and setup cards. Never amber; the accent stays reserved for action and active state. */
+export const tile = {
+  camera: '#5E7CE2', library: '#3FA796', export: '#8E6FD6', immich: '#D9695F', about: '#7C8089',
+} as const;

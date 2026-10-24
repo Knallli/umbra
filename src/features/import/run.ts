@@ -3,6 +3,7 @@ import * as Engine from 'image-engine';
 import { withoutImmichCopies } from '@/features/immich/known';
 import { syncImmichLibrary } from '@/features/immich/library';
 import { enqueue, kickQueue } from '@/features/immich/queue';
+import { kickAnalysis } from '@/features/culling/queue';
 import { createSession, existingKeys, finishSession, insertPhoto, patchPhoto } from '@/features/library/repo';
 import { getSettings } from '@/features/settings/settings';
 import { newId, type Photo } from '@/lib/db';
@@ -11,6 +12,8 @@ import { saveToPhotos } from '@/lib/photos';
 import { planImport, type SourceEntry } from './plan';
 
 export type ImportSummary = {
+  /** Session of the imported photos; the culling card reads its analysis from it. */
+  sessionId: string | null;
   imported: number;
   duplicates: number;
   /** Skipped without download: Immich already has them. */
@@ -33,7 +36,7 @@ export async function runImport(source: { label: string; entries: SourceEntry[] 
   const settings = await getSettings();
   const { entries, known } = settings.immich.mode !== 'off' ? await withoutImmichCopies(source.entries) : { entries: source.entries, known: 0 };
   const { toImport, duplicates, pairs } = planImport(entries, await existingKeys());
-  const summary: ImportSummary = { imported: 0, duplicates: duplicates.length, inImmich: known, failed: [], warnings: [] };
+  const summary: ImportSummary = { sessionId: null, imported: 0, duplicates: duplicates.length, inImmich: known, failed: [], warnings: [] };
   if (!toImport.length) return summary;
 
   const coverOf = new Map(pairs.map(([raw, cover]) => [raw, cover]));
@@ -42,6 +45,7 @@ export async function runImport(source: { label: string; entries: SourceEntry[] 
   const ordered = [...toImport].sort((a, b) => Number(rawCovered.has(a)) - Number(rawCovered.has(b)));
 
   const sessionId = await createSession(source.label);
+  summary.sessionId = sessionId;
   const originals = ensureDir(docDir('originals', sessionId));
   const derived = ensureDir(docDir('derived'));
   const done = new Map<SourceEntry, Photo>();
@@ -101,6 +105,7 @@ export async function runImport(source: { label: string; entries: SourceEntry[] 
   }
 
   await finishSession(sessionId, summary.imported);
+  void kickAnalysis(); // culling runs in the background, the summary card follows its progress
   // files skipped as already in Immich show up from there; a camera RAW may pair with a JPEG that came from Immich
   void syncImmichLibrary().catch(() => undefined);
   onProgress?.(ordered.length, ordered.length, '');

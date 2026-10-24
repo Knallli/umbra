@@ -35,7 +35,7 @@ export async function exportPhotos(ids: string[], opts: ExportOptions) {
         pin(p);
         pinnedIds.push(p);
       }
-      const rendered = await Engine.render(await ensureOriginal(source.id), pair.cover.recipe, { format: opts.format, quality: opts.quality });
+      const rendered = await Engine.render(await ensureOriginal(source.id), pair.cover.recipe, { format: opts.format, quality: opts.quality, hdr: settings.exportHdr });
       const uris = [rendered];
       if (opts.includeRaw && pair.raw) uris.push(await ensureOriginal(pair.raw.id));
       if (opts.toPhotos !== false) {
@@ -94,6 +94,7 @@ async function saveEditPinned(photoId: string, pair: NonNullable<Awaited<ReturnT
     editUri = await Engine.render(src, recipe, {
       format: settings.exportFormat,
       quality: settings.exportQuality,
+      hdr: settings.exportHdr,
       destUri: new File(ensureDir(docDir('derived', 'edits')), `${stem}-edit-${stamp}.${ext}`).uri,
     });
     derivedFrom = editUri; // already has crop/straighten applied

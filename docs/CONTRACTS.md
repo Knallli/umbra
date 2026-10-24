@@ -10,27 +10,40 @@ Non-destructive. Stored as JSON per photo (`photos.recipe`) and per preset. All 
 export type HslBand = 'red' | 'orange' | 'yellow' | 'green' | 'aqua' | 'blue' | 'purple' | 'magenta';
 export type CurvePoint = [x: number, y: number]; // both 0..1, sorted by x, always includes [0,0] and [1,1]
 export type Aspect = 'free' | 'original' | '1:1' | '4:5' | '3:2' | '16:9';
+export type GradeWheel = { hue: number; sat: number }; // hue 0..360, sat 0..100
+export type MaskAdjust = { exposure: number; contrast: number; clarity: number; saturation: number; temperature: number };
+// exposure -3..3 EV, others -100..100
 
 export type Recipe = {
-  version: 1;
+  version: 2;          // version-1 recipes are upgraded by clampRecipe (missing fields = neutral)
   exposure: number;    // EV, -3..3
   contrast: number;    // -100..100
   highlights: number;  // -100..100
   shadows: number;     // -100..100
   whites: number;      // -100..100
   blacks: number;      // -100..100
-  temperature: number; // -100..100 (cool..warm)
+  texture: number;     // -100..100 fine detail (small radius local contrast)
+  clarity: number;     // -100..100 midtone local contrast (large radius)
+  dehaze: number;      // -100..100
+  temperature: number; // -100..100 (cool..warm); RAW: relative to as-shot white balance
   tint: number;        // -100..100 (green..magenta)
   vibrance: number;    // -100..100
   saturation: number;  // -100..100
+  sharpen: number;     // 0..100, on top of the decoder default
+  noise: number;       // 0..100 luminance noise reduction (RAW: in the decoder)
+  colorNoise: number;  // 0..100 color noise reduction
+  vignette: number;    // -100..100 (darken..lighten), applied after crop
+  grain: number;       // 0..100
   curve: CurvePoint[]; // master RGB curve, 2..8 points
   hsl: Record<HslBand, { h: number; s: number; l: number }>; // each -100..100
+  grading: { shadows: GradeWheel; midtones: GradeWheel; highlights: GradeWheel; balance: number }; // balance -100..100
+  subject: { fg: MaskAdjust; bg: MaskAdjust & { blur: number } } | null; // local edits on the detected subject / background, blur 0..100
   crop: { x: number; y: number; w: number; h: number; angle: number; aspect: Aspect } | null;
   // x,y,w,h normalized 0..1 relative to the straightened image; angle in degrees -45..45
 };
 ```
 
-Exports: `NEUTRAL_RECIPE`, `isNeutral(r)`, `mergeRecipe(base, partial)`, `clampRecipe(r)`.
+Exports: `NEUTRAL_RECIPE`, `NEUTRAL_MASK`, `SLIDER_RANGE`, `SLIDER_KEYS`, `isNeutral(r)`, `mergeRecipe(base, partial)`, `clampRecipe(r)`.
 A preset applies everything except `crop`.
 
 ## 2. Native module `image-engine` (`modules/image-engine`)
@@ -43,10 +56,49 @@ type RenderOptions = {
   format: 'jpeg' | 'heif';
   quality?: number;               // 0..1, default 0.9
   destUri?: string;               // file:// target; default = new file in cache dir
+  hdr?: boolean;                  // default false. HEIF only: also writes an ISO gain map (HDR); RAW sources only. JPEG, non-RAW sources and files without extra range stay SDR.
 };
 render(srcUri: string, recipe: Recipe | null, opts: RenderOptions): Promise<string>; // returns file:// uri
-autoEnhance(srcUri: string): Promise<Partial<Recipe>>; // slider values, never crop
+autoEnhance(srcUri: string, opts?: { subject?: boolean }): Promise<Partial<Recipe>>; // never crop; subject only if opts.subject and a subject was found
+histogram(uri: string): Promise<Histogram>; // of an already rendered image (the editor preview)
+subjectMask(srcUri: string, opts?: { maxDimension?: number }): Promise<SubjectMask | null>; // null = no subject found
+
+type Histogram = {
+  r: number[]; g: number[]; b: number[]; luma: number[]; // 64 bins each, scaled so the tallest bin of all four is 1
+  clipShadows: number; clipHighlights: number;         // fraction of pixels with any channel at 0 / at 1
+};
+type SubjectMask = {
+  uri: string;                                      // file:// grayscale PNG at the preview size, white = subject
+  box: { x: number; y: number; w: number; h: number }; // normalized, top-left origin, uncropped image
+};
 readMetadata(srcUri: string): Promise<PhotoMetadata>;
+analyze(srcUri: string): Promise<PhotoAnalysis>; // culling signals, see below and docs/adr/0009-smart-culling.md
+
+// Native view (same render path as render(), no files): <ImageEngineView/>
+type ImageEngineViewProps = {
+  src: string;                 // file:// uri of the original (RAW or other)
+  recipe: Recipe | null;       // null = untouched source
+  showOriginal?: boolean;      // draw the untouched source (compare)
+  hdr?: boolean;               // EDR output when the screen has headroom > 1 (RAW only); ignored otherwise
+  histogram?: boolean;         // emit onHistogram (default false)
+  style?: ViewStyle;           // contentFit is always contain
+  onRendered?: (e: { nativeEvent: { aspect: number; width: number; height: number; headroom: number } }) => void; // size of the drawn image, screen's potential EDR headroom (1 = SDR only); after every draw whose size changed
+  onHistogram?: (e: { nativeEvent: Histogram }) => void;                                    // of the drawn image, <= 10 per second
+};
+
+type PhotoAnalysis = {
+  version: number;                 // analysis algorithm version (1)
+  width: number; height: number;   // size analysed (long edge <= 1024)
+  aesthetics?: number;             // Vision overallScore, -1 (worst) .. 1 (best); incorporates failure and utility labels
+  isUtility?: boolean;             // screenshots, receipts, documents: not necessarily bad, just not memorable
+  sharpness?: number;              // 0..1 (1 = sharp) on the subject region; absent for a flat region (sky, blank wall)
+  faces: { box: { x: number; y: number; w: number; h: number }; // normalized, top-left origin
+           quality?: number;       // Vision face capture quality 0..1
+           eyeRatio?: number;      // smaller eye aspect ratio of the two eyes
+           eyesOpen?: boolean }[]; // eyeRatio >= 0.18; absent when the face is < 4 % of the image height or has no landmarks
+  featurePrint?: { data: string; revision: number }; // VNGenerateImageFeaturePrintRequest vector (float32, base64) for burst/duplicate grouping
+  failed: string[];                // Vision steps that threw ('aesthetics' | 'faces' | 'faceQuality' | 'sharpness' | 'featurePrint'); their fields are absent = unknown
+};
 
 type PhotoMetadata = {
   width: number; height: number;
@@ -57,9 +109,20 @@ type PhotoMetadata = {
 };
 ```
 
-- RAW (`.arw`, `.dng`) is decoded with `CIRAWFilter`, everything else with `CIImage(contentsOf:)` with orientation applied.
-- Render order: decode → exposure → temperature/tint → highlights/shadows → tone (whites, blacks, contrast, user curve, as one 1D LUT) → HSL (3D color cube) → vibrance → saturation → straighten + crop → resize → encode. Metadata (EXIF, GPS) is copied into the output, orientation reset to up.
-- `autoEnhance` maps `CIImage.autoAdjustmentFilters()` and simple histogram stats onto recipe fields (exposure, highlights, shadows, vibrance, temperature, tint, curve). A detected face (Vision) caps the vibrance/saturation push to protect skin tones.
+- `ImageEngineView` draws with Metal (`CAMetalLayer` + `CIRenderDestination`) at screen resolution from the decoder cache. Updates are coalesced: only the latest props are rendered. Histogram: `CIAreaHistogram` on the drawn image (sRGB-encoded). With `hdr` and `UIScreen.potentialEDRHeadroom > 1` it decodes RAW with extended range and tone-maps to `currentEDRHeadroom` (`rgba16Float`, extended linear Display P3), else it is SDR (`bgra8`, Display P3). `render()` stays the export path; both share `Pipeline.build`, so preview == export.
+- RAW (`.arw`, `.dng`) is decoded with `CIRAWFilter` (decoder version 9 / 9DNG when offered by `supportedDecoderVersions`, else the default), everything else with `CIImage(contentsOf:)` with orientation applied.
+- Render order (linear scene-referred first, then tone, then colour):
+  1. Decode. RAW: `CIRAWFilter` with `exposure` (linear EV), white balance via `neutralTemperature`/`neutralTint` (as-shot + recipe temperature/tint; RAW tint is scaled 0.3 so ±100 is a strong but usable shift), highlight recovery and lens correction where supported, `noise`/`colorNoise` mapped onto the decoder noise reduction (post-decode stand-ins when the decoder lacks the control: `CINoiseReduction` for luminance, a chroma-only blur for colour; v9 has no colour NR). Other files: `CIImage`, then exposure and temperature/tint as filters.
+  2. Linear float (extended linear sRGB, no clipping): highlights/shadows (luminance-masked gain; mask from an edge-aware guided filter, no halos) → dehaze → clarity, texture (detail = encoded luma minus its guided-filter base, applied as a luminance gain in linear).
+  3. Tone: whites, blacks, contrast, user curve in one 1D LUT on gamma-encoded values.
+  4. Colour: HSL cube → grading cube (3 wheels, luminance-weighted, `balance` shifts the split) → vibrance → saturation. Cubes are defined in Display P3 and extrapolate, so wide-gamut and HDR values are not clipped.
+  5. Subject: if `subject` is set and a mask exists, the image is adjusted twice (fg, bg incl. blur) and blended with the feathered mask. No mask = skipped.
+  6. Straighten + crop → vignette → sharpen → grain → resize → encode. Radii (clarity, sharpen, grain, blur) scale with the image size so preview and export match.
+  Metadata (EXIF, GPS) is copied into the output, orientation reset to up.
+- HDR export (`hdr: true`, HEIF, RAW source): the recipe is rendered twice (decoder `extendedDynamicRangeAmount` 0 for the SDR base, 1 for the HDR image) and written with `CIContext.writeHEIFRepresentation(…, options: [.hdrImage: hdr])`, which stores an ISO gain map. See `docs/adr/0008-metal-preview-hdr-guided-filter.md`.
+- Subject masks: Vision `VNGenerateForegroundInstanceMaskRequest` (all instances), fallback person segmentation, then attention saliency. Cached per source in memory. The foreground request does not run in the simulator, so the simulator gets the fallbacks.
+- `autoEnhance` measures a linear proxy (≤ 512 px): exposure from log-average luminance toward 0.18 with a P99.5 highlight guard, whites/blacks from the P0.5/P99.5 points, contrast from the spread of log luminance, shadows/highlights from the mass below/above thresholds, white balance from shades-of-gray (p = 6) blended with the camera's as-shot value, vibrance toward a target mean chroma with skin-tone protection, mild dehaze when the dark channel is high. With `subject`, exposure is metered mostly on the subject and a mild `subject` adjustment (fg lift + clarity, bg slightly darker and less saturated) is returned. See `docs/adr/0007-raw-development.md`.
+- `analyze` runs on the engine's serial queue on a <= 1024 px decode (ImageIO thumbnail; RAW uses the embedded preview when it is >= 800 px, else a reduced-size decode). Each Vision step is independent; a failing one is listed in `failed` and never rejects the call. Only decode errors reject (`ERR_DECODE`). Sharpness is the share of gradient energy that an extra blur destroys, measured on the largest face (+20 %), else the attention-saliency box, else the central half, scaled so 0.3 and more = 1. See ADR 0009.
 - All work runs off the main thread. Errors reject with a code: `ERR_DECODE`, `ERR_ENCODE`, `ERR_IO`.
 
 ## 3. Database (`expo-sqlite`, file `umbra.db`, migrations via `PRAGMA user_version`)
@@ -76,7 +139,18 @@ photos(
   recipe TEXT NULL, edited_at TEXT NULL, edit_uri TEXT NULL,
   photos_asset_id TEXT NULL,        -- iOS Photos asset id, if saved there
   immich_asset_id TEXT NULL, immich_edit_asset_id TEXT NULL, sha1 TEXT NULL,
-  created_at TEXT
+  created_at TEXT,
+  -- migration 2, smart culling (§9); all NULL = not analysed / unknown
+  analysis_version INTEGER NULL,    -- NULL = pending; -1 = analysis failed (retried on the next launch)
+  aesthetics REAL NULL,             -- -1..1
+  sharpness REAL NULL,              -- 0..1
+  faces INTEGER NULL,               -- number of faces found
+  eyes_closed INTEGER NULL,         -- faces with closed eyes
+  face_quality REAL NULL,           -- mean face capture quality 0..1
+  quality REAL NULL,                -- composite 0..1, see §9
+  feature_print TEXT NULL,          -- '<revision>:<base64 float32 vector>'
+  burst_id TEXT NULL,               -- shared by the members of a burst
+  burst_best INTEGER NULL           -- 1 on the best member of a burst
 )
 albums(id TEXT PK, name TEXT, created_at TEXT)
 album_photos(album_id TEXT, photo_id TEXT, PRIMARY KEY(album_id, photo_id))
@@ -98,6 +172,7 @@ type Settings = {
   saveToPhotos: boolean;                          // import + saved edits also go to the iOS Photos app
   photosAlbumName: string;                        // default 'Umbra'
   exportFormat: 'jpeg' | 'heif'; exportQuality: number; // default 'jpeg', 0.9
+  exportHdr: boolean;                              // default false; HEIF export of RAW edits with a gain map (RenderOptions.hdr), ignored for JPEG
   immich: {
     url: string;                                  // e.g. https://photos.example.com (no trailing /api)
     mode: 'off' | 'manual' | 'auto';
@@ -138,8 +213,14 @@ Secrets: SecureStore keys `immich.apiKey`, `camera.user`, `camera.password`.
 ```
 (tabs)/index      Bibliothek
 (tabs)/import     Import
-(tabs)/settings   Einstellungen
+(tabs)/settings/index     Einstellungen (grouped overview)
+(tabs)/settings/camera    Kamera (connection, Wi-Fi import, GPS)
+(tabs)/settings/library   Import & Speicher
+(tabs)/settings/export    Export
+(tabs)/settings/immich    Immich-Backup
+(tabs)/settings/about     Über
 camera/browse     Card browser over Wi-Fi (thumbnails, select, import)
+Library query params: `filter` (all | picks | rated | rejected | best | blurry | eyes | bursts), `session` (session id, shows that import only), `t` (any value, re-applies identical params).
 photo/[id]        Viewer (rating, flag, EXIF, share, export)
 edit/[id]         Editor (modal, full screen)
 ```
@@ -231,3 +312,18 @@ export const type = {
 } as const;
 export const motion = { fast: 120, base: 200, slow: 320 } as const; // ms, ease-out; sheets use springs
 ```
+
+## 9. Smart culling (`src/features/culling`)
+
+Runs on device right after import and as a backfill when the library opens; see `docs/adr/0009-smart-culling.md`.
+
+- Queue: `kickAnalysis()` analyses photos with a local original and `analysis_version` NULL or < current, newest first, one at a time, then re-groups bursts for the touched days. RAW+JPEG pairs: only the cover (non-RAW) row is analysed. A failed photo gets `analysis_version = -1` and is not retried in the same run. State for the UI: `useCulling` `{ running, done, total }`.
+- Pure logic (unit-tested): `qualityOf(a)`, `isBlurry(sharpness)`, `groupBursts(items)`, `bestOfBurst(items)`.
+- Thresholds (`src/features/culling/score.ts`): blurry = `sharpness < 0.3`; closed eyes = a face with `eyeRatio < 0.18`; burst = consecutive capture times <= 2 s apart AND feature-print distance < 0.55 (<= 1 s when either print is missing); best single = quality >= 0.6.
+- `quality` = mean of the known parts of: sharpness, `(aesthetics + 1) / 2`, face quality. Best of burst = highest `quality` after -0.3 for blurry and -0.3 for closed eyes; ties go to the earlier frame.
+- Library filters (counts follow the album/type filter; rejected photos never count as suggestions):
+  - `best`: `burst_best = 1`, or not in a burst and `quality >= 0.6`; in both cases not blurry, no closed eyes, not rejected
+  - `blurry`: `sharpness < 0.3`, not rejected
+  - `eyes`: `eyes_closed > 0`, not rejected
+  - `bursts`: one grid entry per burst (its best member, `burstSize` members); tapping it opens the burst (`burstId` scope), all members
+- Import summary: `ImportSummary.sessionId`. The result card shows the analysis progress, then "X Serien, Y unscharf" with a button into the library (`filter` + `session`) and "Unscharfe ablehnen" (flag `reject` on unflagged blurry photos of that import, undoable; never deletes).

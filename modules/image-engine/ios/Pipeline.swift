@@ -15,58 +15,117 @@ enum Pipeline {
   static func render(src: String, recipe: RecipeValue?, opts: RenderOptions) throws -> String {
     let srcUrl = Source.url(from: src)
     return try Source.withAccess(srcUrl) {
-      var image = try Source.decode(srcUrl, maxDimension: opts.maxDimension)
-      if let r = recipe { image = apply(r, to: image) }
-      image = resize(image, maxDimension: opts.maxDimension)
+      let image = resize(try build(srcUrl, recipe, maxDimension: opts.maxDimension), maxDimension: opts.maxDimension)
+      // HDR: the same recipe once more with the decoder's extended range; the gain map is the ratio of the two.
+      if opts.hdr == true, opts.format == "heif", Source.isRaw(srcUrl) {
+        let hdr = resize(try build(srcUrl, recipe, maxDimension: opts.maxDimension, edr: 1), maxDimension: opts.maxDimension)
+        // Only if the decoder really added range above what the SDR render already has.
+        if peak(hdr) > max(1.02, peak(image) * 1.05) { return try encodeHDR(image, hdr, from: srcUrl, opts: opts) }
+      }
       return try encode(image, from: srcUrl, opts: opts)
     }
   }
 
-  static func apply(_ r: RecipeValue, to input: CIImage) -> CIImage {
+  /// Decode + recipe at a working size, not yet resized or encoded. Shared by export and the live view, so both look the same.
+  /// `edr` > 0 asks RAW decoders for extended range (values above 1).
+  static func build(_ url: URL, _ recipe: RecipeValue?, maxDimension: Double?, edr: Double = 0) throws -> CIImage {
+    let raw = Source.isRaw(url)
+    guard let r = recipe else {
+      return try Source.decode(url, maxDimension: maxDimension, params: Source.DecoderParams(edr: raw ? edr : 0))
+    }
+    let params = Source.DecoderParams(exposure: r.exposure, temperature: r.temperature, tint: r.tint, noise: r.noise, colorNoise: r.colorNoise, edr: edr)
+    let image = try Source.decode(url, maxDimension: workingDimension(r, url, maxDimension), params: raw ? params : Source.DecoderParams())
+    return try apply(r, to: image, url: url, isRaw: raw)
+  }
+
+  /// Largest channel value of the image (CIAreaMaximum over the whole extent).
+  static func peak(_ image: CIImage) -> Float {
+    let f = CIFilter.areaMaximum()
+    f.inputImage = image
+    f.extent = image.extent
+    guard let out = f.outputImage else { return 1 }
+    var px = [Float](repeating: 0, count: 4)
+    context.render(out, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: nil)
+    return max(px[0], px[1], px[2])
+  }
+
+  /// Long edge to decode at so that the cropped output reaches `maxDimension` (nil = full size).
+  static func workingDimension(_ r: RecipeValue, _ url: URL, _ maxDimension: Double?) -> Double? {
+    guard let maxDimension, maxDimension > 0 else { return nil }
+    guard let c = r.crop, let size = Source.pixelSize(url) else { return maxDimension }
+    let a = abs(c.angle * .pi / 180)
+    let ratio = Double(max(size.width, size.height) / max(min(size.width, size.height), 1))
+    let f = 1 / (cos(a) + sin(a) * ratio)
+    let outLong = max(c.w * Double(size.width), c.h * Double(size.height)) * f
+    guard outLong > 0 else { return maxDimension }
+    return maxDimension * Double(max(size.width, size.height)) / outLong * 1.02
+  }
+
+  static func applyLUT(_ lut: Data, _ img: CIImage) -> CIImage {
+    let f = CIFilter.colorCurves()
+    f.inputImage = img
+    f.curvesData = lut
+    f.curvesDomain = CIVector(x: 0, y: 1)
+    // Curve values are interpreted as gamma-encoded sRGB so the 0.5 pivot is perceptual mid-grey.
+    f.colorSpace = sRGB
+    guard let mapped = f.outputImage else { return img }
+    // The LUT clamps at 1: keep extended-range (HDR) highlights as they were.
+    return Kernels.apply("addExcess", [img, mapped], extent: img.extent, fallback: mapped)
+  }
+
+  static func applyCube(_ cube: Data, _ img: CIImage) -> CIImage {
+    let f = CIFilter.colorCubeWithColorSpace()
+    f.inputImage = img
+    f.cubeDimension = 32
+    f.cubeData = cube
+    // P3 so saturated colours of wide-gamut photos are not clipped; extrapolate for values outside 0..1 (HDR).
+    f.colorSpace = displayP3
+    f.extrapolate = true
+    return f.outputImage ?? img
+  }
+
+  static func apply(_ r: RecipeValue, to input: CIImage, url: URL, isRaw: Bool) throws -> CIImage {
     var img = input
+    let ref = Double(min(img.extent.width, img.extent.height))
 
-    if r.exposure != 0 {
-      let f = CIFilter.exposureAdjust()
-      f.inputImage = img
-      f.ev = Float(r.exposure)
-      img = f.outputImage ?? img
+    // 1. Linear float (extended linear sRGB, nothing clipped): scene-referred ops.
+    if isRaw {
+      // The decoder has no luminance noise control in this version: do it here.
+      if r.noise > 0, Source.noiseSupport[url.path]?.lum == false {
+        let f = CIFilter.noiseReduction()
+        f.inputImage = img
+        f.noiseLevel = Float(r.noise / 100 * 0.04)
+        f.sharpness = 0.4
+        img = f.outputImage?.cropped(to: img.extent) ?? img
+      }
+      if Source.noiseSupport[url.path]?.color == false { img = Effects.colorNoise(img, amount: r.colorNoise, ref: ref) }
+    } else {
+      if r.exposure != 0 { img = Effects.exposure(img, ev: r.exposure) }
+      if r.temperature != 0 || r.tint != 0 {
+        // Verified empirically: target < neutral warms the image; target tint y > 0 goes green.
+        let f = CIFilter.temperatureAndTint()
+        f.inputImage = img
+        f.neutral = CIVector(x: 6500, y: 0)
+        // Mired-based, same strength as the RAW path (50 mired per 100).
+        f.targetNeutral = CIVector(x: 1e6 / (1e6 / 6500 + r.temperature / 100 * 50), y: -r.tint)
+        img = f.outputImage ?? img
+      }
     }
 
-    if r.temperature != 0 || r.tint != 0 {
-      // Verified empirically: target < neutral warms the image; target tint y > 0 goes green.
-      let f = CIFilter.temperatureAndTint()
-      f.inputImage = img
-      f.neutral = CIVector(x: 6500, y: 0)
-      f.targetNeutral = CIVector(x: 6500 - r.temperature * 30, y: -r.tint)
-      img = f.outputImage ?? img
+    img = Effects.highlightsShadows(img, shadows: r.shadows, highlights: r.highlights, ref: ref)
+    if r.dehaze > 0 {
+      let dc = Effects.darkChannel(try Source.proxy(url), key: "\(url.path)@\(Source.mtime(url))")
+      img = Effects.dehaze(img, amount: r.dehaze, dc: dc, exposureEV: r.exposure)
+    } else {
+      img = Effects.dehaze(img, amount: r.dehaze, dc: nil, exposureEV: 0)
     }
+    img = Effects.localContrast(img, amount: r.clarity, radius: 0.025 * ref, midtones: true, eps: 0.02)
+    img = Effects.localContrast(img, amount: r.texture, radius: 0.004 * ref, midtones: false)
 
-    if r.shadows != 0 || r.highlights < 0 {
-      let f = CIFilter.highlightShadowAdjust()
-      f.inputImage = img
-      f.shadowAmount = Float(r.shadows / 100)
-      f.highlightAmount = Float(r.highlights < 0 ? 1 + r.highlights / 100 : 1)
-      img = f.outputImage ?? img
-    }
-
-    if let lut = toneLUT(r) {
-      let f = CIFilter.colorCurves()
-      f.inputImage = img
-      f.curvesData = lut
-      f.curvesDomain = CIVector(x: 0, y: 1)
-      // Curve values are interpreted as gamma-encoded sRGB so the 0.5 pivot is perceptual mid-grey.
-      f.colorSpace = sRGB
-      img = f.outputImage ?? img
-    }
-
-    if let cube = hslCube(r.hsl) {
-      let f = CIFilter.colorCubeWithColorSpace()
-      f.inputImage = img
-      f.cubeDimension = 32
-      f.cubeData = cube
-      f.colorSpace = sRGB
-      img = f.outputImage ?? img
-    }
+    // 2. Tone (encoded), then colour (P3 cubes, extrapolating).
+    if let lut = toneLUT(r) { img = applyLUT(lut, img) }
+    if let cube = hslCube(r.hsl) { img = applyCube(cube, img) }
+    if let cube = Effects.gradingCube(r.grading) { img = applyCube(cube, img) }
 
     if r.vibrance != 0 {
       let f = CIFilter.vibrance()
@@ -82,7 +141,13 @@ enum Pipeline {
       img = f.outputImage ?? img
     }
 
+    if let s = r.subject, let mask = try Subject.entry(for: url) { img = Effects.subject(img, s, mask: mask.image) }
+
     if let c = r.crop { img = geometry(c, img) }
+    let cref = Double(min(img.extent.width, img.extent.height))
+    img = Effects.vignette(img, amount: r.vignette)
+    img = Effects.sharpen(img, amount: r.sharpen, ref: cref)
+    img = Effects.grain(img, amount: r.grain, ref: cref)
     return img
   }
 
@@ -239,18 +304,7 @@ enum Pipeline {
       throw EncodeException("Rendering failed")
     }
 
-    let dest: URL
-    do {
-      if let d = opts.destUri {
-        dest = Source.url(from: d)
-      } else {
-        let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        dest = caches.appendingPathComponent("image-engine/\(UUID().uuidString).\(heif ? "heic" : "jpg")")
-      }
-      try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-    } catch {
-      throw IoException("Cannot prepare destination: \(error.localizedDescription)")
-    }
+    let dest = try destination(opts, heif: heif)
 
     let type = (heif ? UTType.heic : UTType.jpeg).identifier as CFString
     guard let out = CGImageDestinationCreateWithURL(dest as CFURL, type, 1, nil) else {
@@ -260,6 +314,38 @@ enum Pipeline {
     props[kCGImageDestinationLossyCompressionQuality] = (opts.quality ?? 0.9).clamped(0, 1)
     CGImageDestinationAddImage(out, cg, props as CFDictionary)
     guard CGImageDestinationFinalize(out) else { throw EncodeException("Encoding failed") }
+    return dest.absoluteString
+  }
+
+  static func destination(_ opts: RenderOptions, heif: Bool) throws -> URL {
+    do {
+      let dest: URL
+      if let d = opts.destUri {
+        dest = Source.url(from: d)
+      } else {
+        let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        dest = caches.appendingPathComponent("image-engine/\(UUID().uuidString).\(heif ? "heic" : "jpg")")
+      }
+      try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+      return dest
+    } catch {
+      throw IoException("Cannot prepare destination: \(error.localizedDescription)")
+    }
+  }
+
+  /// HEIF with an ISO gain map: Core Image derives it from the ratio of the HDR image to the SDR base.
+  static func encodeHDR(_ sdr: CIImage, _ hdr: CIImage, from srcUrl: URL, opts: RenderOptions) throws -> String {
+    let dest = try destination(opts, heif: true)
+    let base = sdr.settingProperties(metadataProperties(srcUrl))
+    let options: [CIImageRepresentationOption: Any] = [
+      CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): (opts.quality ?? 0.9).clamped(0, 1),
+      .hdrImage: hdr,
+    ]
+    do {
+      try context.writeHEIFRepresentation(of: base, to: dest, format: .RGBA8, colorSpace: displayP3, options: options)
+    } catch {
+      throw EncodeException("HDR encoding failed: \(error.localizedDescription)")
+    }
     return dest.absoluteString
   }
 

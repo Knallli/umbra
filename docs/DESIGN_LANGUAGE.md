@@ -30,6 +30,17 @@ Source of truth: `src/design/tokens.ts` (CONTRACTS.md section 7). Never hard-cod
 | success | #4CD07D | uploaded, verified |
 | overlay | rgba(0,0,0,0.6) | scrims |
 
+### Category tints
+| Token | Value | Use |
+|-------|-------|-----|
+| tile.camera | #5E7CE2 | settings tile Kamera, setup |
+| tile.library | #3FA796 | settings tile Import & Speicher |
+| tile.export | #8E6FD6 | settings tile Export |
+| tile.immich | #D9695F | settings tile Immich |
+| tile.about | #7C8089 | settings tile Über |
+
+Muted, only as the fill of a 30 pt icon tile (white SF Symbol on it). Never amber, never for text or state.
+
 ### Spacing
 | xxs | xs | sm | md | lg | xl | xxl |
 |-----|----|----|----|----|----|-----|

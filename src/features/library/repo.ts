@@ -3,11 +3,14 @@ import { getDb, newId, parseRecipe, rowToPhoto, toAbs, toRel, type Flag, type Ph
 import Storage from 'expo-sqlite/kv-store';
 import { fileKey, SAME_FILE_WINDOW, type Known } from '@/features/import/plan';
 import { removeFile } from '@/lib/fs';
+import { BEST_QUALITY, SHARP_MIN } from '@/features/culling/score';
 import { bumpLibrary } from './store';
 
-export type Filter = 'all' | 'picks' | 'rated' | 'rejected';
+export type Filter = 'all' | 'picks' | 'rated' | 'rejected' | 'best' | 'blurry' | 'eyes' | 'bursts';
+/** RAW = RAW or RAW+JPEG pair, JPEG = no RAW behind it. */
+export type TypeFilter = 'all' | 'raw' | 'jpeg';
 /** One grid entry; a RAW+JPEG pair is a single entry with the JPEG as cover. */
-export type LibraryItem = Photo & { hasRaw: boolean; rawId: string | null };
+export type LibraryItem = Photo & { hasRaw: boolean; rawId: string | null; burstSize: number };
 export type DaySection = { day: string; data: LibraryItem[] };
 export type Album = { id: string; name: string; createdAt: string; count: number; coverThumb: string | null };
 export type Preset = { id: string; name: string; recipe: Recipe; createdAt: string };
@@ -27,21 +30,58 @@ const FILTER_SQL: Record<Filter, string> = {
   picks: "p.flag = 'pick'",
   rated: 'p.rating > 0',
   rejected: "p.flag = 'reject'",
+  // smart culling (CONTRACTS.md §9); rejected photos are never suggested
+  best: `(p.burst_best = 1 OR (p.burst_id IS NULL AND p.quality >= ${BEST_QUALITY})) AND (p.sharpness IS NULL OR p.sharpness >= ${SHARP_MIN})
+    AND COALESCE(p.eyes_closed, 0) = 0 AND p.flag IS NOT 'reject'`,
+  blurry: `p.sharpness < ${SHARP_MIN} AND p.flag IS NOT 'reject'`,
+  eyes: "p.eyes_closed > 0 AND p.flag IS NOT 'reject'",
+  bursts: 'p.burst_best = 1',
+};
+const FILTER_KEYS = Object.keys(FILTER_SQL) as Filter[];
+
+type Scope = { albumId?: string; type?: TypeFilter; sessionId?: string };
+const scopeSql = (o: Scope) => [
+  o.albumId ? ['p.id IN (SELECT photo_id FROM album_photos WHERE album_id = ?)', o.albumId] : null,
+  o.sessionId ? ['p.session_id = ?', o.sessionId] : null,
+].filter((x): x is string[] => !!x);
+
+const TYPE_SQL: Record<TypeFilter, string> = {
+  all: '1',
+  raw: "(p.kind = 'raw' OR r.id IS NOT NULL)",
+  jpeg: "(p.kind != 'raw' AND r.id IS NULL)",
 };
 
-export async function listPhotos(opts: { filter?: Filter; albumId?: string } = {}): Promise<DaySection[]> {
-  const db = await getDb();
-  const rows = await db.getAllAsync<Record<string, any>>(
-    `SELECT p.*, r.id AS raw_id FROM photos p
+const GRID_FROM = `FROM photos p
      LEFT JOIN photos r ON r.id = p.pair_id AND r.kind = 'raw' AND p.kind != 'raw'
-     WHERE NOT (p.kind = 'raw' AND p.pair_id IS NOT NULL) AND ${FILTER_SQL[opts.filter ?? 'all']}
-       ${opts.albumId ? 'AND p.id IN (SELECT photo_id FROM album_photos WHERE album_id = ?)' : ''}
+     WHERE NOT (p.kind = 'raw' AND p.pair_id IS NOT NULL)`;
+
+/** Grid entries per filter chip, within the album, session and type filter. */
+export async function filterCounts(opts: Scope = {}): Promise<Record<Filter, number>> {
+  const db = await getDb();
+  const scope = scopeSql(opts);
+  const row = await db.getFirstAsync<Record<Filter, number | null>>(
+    `SELECT COUNT(*) AS "all", ${FILTER_KEYS.filter((k) => k !== 'all').map((k) => `SUM((${FILTER_SQL[k]})) AS ${k}`).join(', ')}
+     ${GRID_FROM} AND ${TYPE_SQL[opts.type ?? 'all']} ${scope.map(([sql]) => `AND ${sql}`).join(' ')}`,
+    scope.map(([, v]) => v),
+  );
+  return Object.fromEntries(FILTER_KEYS.map((k) => [k, row?.[k] ?? 0])) as Record<Filter, number>;
+}
+
+/** `burstId` shows every member of one burst (the filter is ignored); filter `bursts` shows one entry per burst. */
+export async function listPhotos(opts: Scope & { filter?: Filter; burstId?: string } = {}): Promise<DaySection[]> {
+  const db = await getDb();
+  const scope = [...scopeSql(opts), ...(opts.burstId ? [['p.burst_id = ?', opts.burstId]] : [])];
+  const rows = await db.getAllAsync<Record<string, any>>(
+    `SELECT p.*, r.id AS raw_id,
+       CASE WHEN p.burst_id IS NULL THEN 0 ELSE (SELECT COUNT(*) FROM photos b WHERE b.burst_id = p.burst_id) END AS burst_size
+     ${GRID_FROM} AND (${opts.burstId ? '1' : FILTER_SQL[opts.filter ?? 'all']}) AND ${TYPE_SQL[opts.type ?? 'all']}
+       ${scope.map(([sql]) => `AND ${sql}`).join(' ')}
      ORDER BY COALESCE(p.capture_date, p.created_at) DESC`,
-    opts.albumId ? [opts.albumId] : [],
+    scope.map(([, v]) => v),
   );
   const sections: DaySection[] = [];
   for (const row of rows) {
-    const item: LibraryItem = { ...rowToPhoto(row), rawId: row.raw_id, hasRaw: !!row.raw_id || row.kind === 'raw' };
+    const item: LibraryItem = { ...rowToPhoto(row), rawId: row.raw_id, hasRaw: !!row.raw_id || row.kind === 'raw', burstSize: row.burst_size ?? 0 };
     const day = dayKey(item.captureDate, item.createdAt);
     const last = sections.at(-1);
     if (last?.day === day) last.data.push(item);

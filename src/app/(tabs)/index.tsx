@@ -1,25 +1,33 @@
-import { Button, Host, Menu } from '@expo/ui/swift-ui';
+import { Button, Host, Menu, Picker, Section, Text as SText } from '@expo/ui/swift-ui';
+import { accessibilityLabel, buttonStyle, labelStyle, pickerStyle, tag } from '@expo/ui/swift-ui/modifiers';
 import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActionSheetIOS, Alert, SectionList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ActionButton } from '@/components/ActionButton';
+import { FilterChips } from '@/components/FilterChips';
+import { GlassBar } from '@/components/GlassBar';
+import { Icon } from '@/components/Icon';
+import { PressableScale } from '@/components/PressableScale';
 import { PhotoCell, GRID_COLUMNS, GRID_GAP } from '@/components/PhotoCell';
 import { PrimaryButton } from '@/components/PrimaryButton';
-import { Segmented } from '@/components/Segmented';
-import { formatDayHeading } from '@/design/format';
-import { color, space, type } from '@/design/tokens';
+import { formatDayHeading, formatNumber } from '@/design/format';
+import { color, motion, space, type } from '@/design/tokens';
+import { kickAnalysis, useCulling } from '@/features/culling/queue';
 import { applyPresetToMany, exportPhotos } from '@/features/export/export';
 import {
-  addToAlbum, createAlbum, deletePhoto, listAlbums, listPhotos, listPresets,
-  type Album, type DaySection, type Filter, type LibraryItem, type Preset,
+  addToAlbum, createAlbum, deletePhoto, filterCounts, listAlbums, listPhotos, listPresets,
+  type Album, type DaySection, type Filter, type LibraryItem, type Preset, type TypeFilter,
 } from '@/features/library/repo';
 import { useLibrary } from '@/features/library/store';
 import { useSettings } from '@/features/settings/settings';
 import de from '@/i18n/de';
 
-const FILTERS = (['all', 'picks', 'rated', 'rejected'] as const).map((value) => ({ value, label: de.library.filters[value] }));
+const FILTERS = ['all', 'picks', 'rated', 'rejected', 'best', 'blurry', 'eyes', 'bursts'] as const;
+const TYPES = ['all', 'raw', 'jpeg'] as const;
+const NO_COUNTS: Record<Filter, number> = { all: 0, picks: 0, rated: 0, rejected: 0, best: 0, blurry: 0, eyes: 0, bursts: 0 };
 
 type RowSection = { day: string; count: number; data: LibraryItem[][] };
 
@@ -52,7 +60,13 @@ export default function LibraryScreen() {
   const cell = Math.floor((width - GRID_GAP * (GRID_COLUMNS - 1)) / GRID_COLUMNS);
   const version = useLibrary((s) => s.version);
   const [filter, setFilter] = useState<Filter>('all');
+  const [fileType, setFileType] = useState<TypeFilter>('all');
+  const [counts, setCounts] = useState(NO_COUNTS);
   const [album, setAlbum] = useState<Album | null>(null);
+  const [burst, setBurst] = useState<{ id: string; size: number } | null>(null); // opened burst: shows all its members
+  const [sessionId, setSessionId] = useState<string | null>(null); // from the import summary: that import only
+  const params = useLocalSearchParams<{ filter?: string; session?: string; t?: string }>();
+  const analysis = useCulling();
   const [albums, setAlbums] = useState<Album[]>([]);
   const [sections, setSections] = useState<DaySection[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -60,21 +74,42 @@ export default function LibraryScreen() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => void kickAnalysis(), []); // backfill photos that were never analysed
+
+  // the import summary opens the library with a suggestion filter for its session (applied once per navigation)
+  const paramKey = params.filter ? `${params.filter}|${params.session}|${params.t}` : null;
+  const [appliedKey, setAppliedKey] = useState<string | null>(null);
+  if (paramKey && paramKey !== appliedKey) {
+    setAppliedKey(paramKey);
+    if ((FILTERS as readonly string[]).includes(params.filter!)) {
+      setFilter(params.filter as Filter);
+      setSessionId(params.session ?? null);
+      setAlbum(null);
+      setFileType('all');
+      setBurst(null);
+    }
+  }
+
   const albumId = album?.id;
+  const burstId = burst?.id;
   useEffect(() => {
     let alive = true;
-    void Promise.all([listPhotos({ filter, albumId }), listAlbums()]).then(([s, a]) => {
+    const scope = { albumId, type: fileType, sessionId: sessionId ?? undefined };
+    void Promise.all([listPhotos({ ...scope, filter, burstId }), listAlbums(), filterCounts(scope)]).then(([s, a, c]) => {
       if (!alive) return;
       setSections(s);
       setAlbums(a);
+      setCounts(c);
+      useLibrary.setState({ items: s.flatMap((d) => d.data) });
       setLoaded(true);
     });
     return () => {
       alive = false;
     };
-  }, [filter, albumId, version]);
+  }, [filter, albumId, fileType, sessionId, burstId, version]);
 
   const rows = toRows(sections);
+  const isUnfiltered = filter === 'all' && !album && fileType === 'all' && !sessionId && !burst;
   const ids = [...selected];
 
   const toggle = (id: string) =>
@@ -160,41 +195,94 @@ export default function LibraryScreen() {
     <View style={styles.screen}>
       <View style={[styles.header, { paddingTop: insets.top + space.xs }]}>
         <View style={styles.titleRow}>
-          <Text style={styles.title} accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit>
-            {de.library.title}
-          </Text>
-          <PrimaryButton variant="ghost" label={selecting ? de.library.selectDone : de.library.select} onPress={selecting ? stopSelecting : () => setSelecting(true)} />
-        </View>
-        <View style={styles.filterRow}>
-          <View style={{ flex: 1 }}>
-            <Segmented options={FILTERS} value={filter} onChange={setFilter} label={de.library.title} />
+          <View style={{ flexShrink: 1 }}>
+            <Text style={styles.title} accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit>
+              {de.library.title}
+            </Text>
+            <View style={styles.subtitleRow}>
+              <Text style={styles.subtitle} accessibilityLiveRegion="polite">
+                {!loaded ? ' ' : burst ? de.library.photoCount(burst.size) : filter === 'bursts' ? de.culling.bursts(counts.bursts) : de.library.photoCount(counts[filter])}
+              </Text>
+              {analysis.running && analysis.total > 0 && (
+                <Animated.Text
+                  testID="analysis-status"
+                  entering={FadeIn.duration(motion.base)}
+                  exiting={FadeOut.duration(motion.base)}
+                  style={styles.analysis}
+                  accessibilityLabel={de.library.analysisA11y(analysis.done, analysis.total)}
+                >
+                  {de.library.analysis(analysis.done, analysis.total)}
+                </Animated.Text>
+              )}
+            </View>
           </View>
-          <Host matchContents style={styles.menuHost}>
-            <Menu label={album?.name ?? de.library.albumMenu} systemImage="rectangle.stack">
-              <Button label={de.library.allPhotos} systemImage={album ? undefined : 'checkmark'} onPress={() => setAlbum(null)} />
-              {albums.map((a) => (
-                <Button key={a.id} label={`${a.name} (${a.count})`} systemImage={album?.id === a.id ? 'checkmark' : undefined} onPress={() => setAlbum(a)} />
-              ))}
-              <Button label={de.library.newAlbum} systemImage="plus" onPress={() => void newAlbum()} />
-            </Menu>
-          </Host>
+          <View style={styles.titleActions}>
+            <GlassBar style={styles.glassButton}>
+              <Host matchContents style={styles.menuHost}>
+                <Menu
+                  label={de.library.filterMenu}
+                  systemImage={album || fileType !== 'all' ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'}
+                  modifiers={[labelStyle('iconOnly'), buttonStyle('plain'), accessibilityLabel(de.library.filterMenu)]}
+                >
+                  <Section title={de.library.albumMenu}>
+                    <Picker selection={album?.id ?? ''} onSelectionChange={(id: string) => setAlbum(albums.find((a) => a.id === id) ?? null)} modifiers={[pickerStyle('inline'), accessibilityLabel(de.library.albumMenu)]}>
+                      <SText modifiers={[tag('')]}>{de.library.allPhotos}</SText>
+                      {albums.map((a) => (
+                        <SText key={a.id} modifiers={[tag(a.id)]}>{`${a.name} (${a.count})`}</SText>
+                      ))}
+                    </Picker>
+                    <Button label={de.library.newAlbum} systemImage="plus" onPress={() => void newAlbum()} />
+                  </Section>
+                  <Section title={de.library.typeMenu}>
+                    <Picker selection={fileType} onSelectionChange={(t: TypeFilter) => setFileType(t)} modifiers={[pickerStyle('inline'), accessibilityLabel(de.library.typeMenu)]}>
+                      {TYPES.map((t) => (
+                        <SText key={t} modifiers={[tag(t)]}>{de.library.types[t]}</SText>
+                      ))}
+                    </Picker>
+                  </Section>
+                </Menu>
+              </Host>
+            </GlassBar>
+            <PressableScale testID="library-select" accessibilityRole="button" accessibilityLabel={selecting ? de.library.selectDone : de.library.select} onPress={selecting ? stopSelecting : () => setSelecting(true)} scale={0.94}>
+              <GlassBar style={[styles.glassButton, { paddingHorizontal: space.md }]}>
+                <Text style={styles.selectLabel}>{selecting ? de.library.selectDone : de.library.select}</Text>
+              </GlassBar>
+            </PressableScale>
+          </View>
         </View>
+        <FilterChips
+          value={filter}
+          onChange={(f) => {
+            setFilter(f);
+            setBurst(null);
+          }}
+          chips={FILTERS.map((value) => ({
+            value,
+            label: de.library.filters[value],
+            count: loaded && value !== 'all' ? counts[value] : undefined, // 'Alle' is the subtitle
+            a11y: `${de.library.filters[value]}, ${de.library.photoCount(counts[value])}`,
+          }))}
+          trailing={[
+            ...(album ? [{ id: 'album', icon: 'rectangle.stack' as const, label: album.name, a11y: `${de.library.clearAlbum}: ${album.name}`, onPress: () => setAlbum(null) }] : []),
+            ...(sessionId ? [{ id: 'session', icon: 'square.and.arrow.down' as const, label: de.library.sessionTag, a11y: de.library.clearSession, onPress: () => setSessionId(null) }] : []),
+            ...(burst ? [{ id: 'burst', icon: 'square.stack' as const, label: de.library.burstTag(burst.size), a11y: de.library.clearBurst, onPress: () => setBurst(null) }] : []),
+          ]}
+        />
       </View>
 
       <SectionList
         sections={rows}
         keyExtractor={(row) => row[0].id}
-        stickySectionHeadersEnabled={false}
+        stickySectionHeadersEnabled
         initialNumToRender={8}
         windowSize={7}
-        removeClippedSubviews
         contentContainerStyle={{ paddingBottom: (selecting ? 96 : 0) + insets.bottom }}
         renderSectionHeader={({ section }) => (
           <View style={styles.dayHeader}>
             <Text style={styles.dayText} accessibilityRole="header">
               {formatDayHeading(section.day)}
             </Text>
-            <Text style={styles.dayCount}>{section.count}</Text>
+            <Text style={styles.dayCount}>{formatNumber(section.count, 0)}</Text>
           </View>
         )}
         renderItem={({ item: row, section }) => (
@@ -207,7 +295,15 @@ export default function LibraryScreen() {
                 size={cell}
                 selecting={selecting}
                 selected={selected.has(p.id)}
-                onPress={() => (selecting ? toggle(p.id) : router.push(`/photo/${p.id}`))}
+                stack={filter === 'bursts' && !burst && !selecting && p.burstSize > 1 ? p.burstSize : undefined}
+                bestMark={!!burst}
+                onPress={() => {
+                  if (selecting) toggle(p.id);
+                  else if (filter === 'bursts' && !burst && p.culling?.burstId && p.burstSize > 1) {
+                    void Haptics.selectionAsync();
+                    setBurst({ id: p.culling.burstId, size: p.burstSize });
+                  }
+                }}
                 onLongPress={() => {
                   if (!selecting) {
                     void Haptics.selectionAsync();
@@ -222,11 +318,17 @@ export default function LibraryScreen() {
         ListEmptyComponent={
           loaded ? (
             <View style={styles.empty}>
-              <Text style={styles.emptyTitle}>{filter === 'all' && !album ? de.library.emptyTitle : de.library.emptyFilter}</Text>
-              {filter === 'all' && !album && (
+              <Icon name={isUnfiltered ? 'photo.on.rectangle.angled' : 'line.3.horizontal.decrease.circle'} size={44} tint={color.textTertiary} />
+              <Text style={styles.emptyTitle}>{isUnfiltered ? de.library.emptyTitle : de.library.emptyFilter}</Text>
+              {isUnfiltered ? (
                 <>
                   <Text style={styles.emptyBody}>{de.library.emptyBody}</Text>
                   <PrimaryButton label={de.library.goImport} onPress={() => router.navigate('/import')} />
+                </>
+              ) : (
+                <>
+                  <Text style={styles.emptyBody}>{de.library.emptyFilterHint}</Text>
+                  <PrimaryButton variant="secondary" label={de.library.showAll} onPress={() => { setFilter('all'); setAlbum(null); setFileType('all'); setSessionId(null); setBurst(null); }} />
                 </>
               )}
             </View>
@@ -253,11 +355,16 @@ export default function LibraryScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  header: { paddingHorizontal: space.md, paddingBottom: space.xs, gap: space.xs },
-  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  title: { ...type.largeTitle, color: color.text, flexShrink: 1 },
-  filterRow: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
-  menuHost: { minWidth: 44, minHeight: 44 },
+  header: { paddingBottom: space.xs, gap: space.xs },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.md, gap: space.sm },
+  title: { ...type.largeTitle, color: color.text },
+  subtitleRow: { flexDirection: 'row', alignItems: 'baseline', gap: space.xs },
+  subtitle: { ...type.value, color: color.textSecondary },
+  analysis: { ...type.value, color: color.accent },
+  titleActions: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
+  glassButton: { height: 44, minWidth: 44, justifyContent: 'center' },
+  selectLabel: { ...type.callout, color: color.text },
+  menuHost: { width: 44, height: 44 },
   dayHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xs, backgroundColor: color.bg },
   dayText: { ...type.callout, color: color.text },
   dayCount: { ...type.value, color: color.textSecondary },

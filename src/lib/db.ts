@@ -32,6 +32,19 @@ export type Photo = {
   immichEditAssetId: string | null;
   sha1: string | null;
   createdAt: string;
+  /** Smart-culling results (CONTRACTS.md §9); null/absent = not analysed yet. */
+  culling?: Culling | null;
+};
+
+export type Culling = {
+  aesthetics: number | null; // -1..1
+  sharpness: number | null; // 0..1
+  faces: number;
+  eyesClosed: number;
+  faceQuality: number | null;
+  quality: number | null; // composite 0..1
+  burstId: string | null;
+  burstBest: boolean;
 };
 
 export const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -72,7 +85,22 @@ CREATE TABLE upload_queue(
 CREATE INDEX upload_queue_due ON upload_queue(status, next_attempt_at);
 `;
 
-const MIGRATIONS = [SCHEMA_V1];
+// 2: smart culling. Each statement is separate; ALTER TABLE ADD COLUMN takes one column at a time.
+const SCHEMA_V2 = `
+ALTER TABLE photos ADD COLUMN analysis_version INTEGER;
+ALTER TABLE photos ADD COLUMN aesthetics REAL;
+ALTER TABLE photos ADD COLUMN sharpness REAL;
+ALTER TABLE photos ADD COLUMN faces INTEGER;
+ALTER TABLE photos ADD COLUMN eyes_closed INTEGER;
+ALTER TABLE photos ADD COLUMN face_quality REAL;
+ALTER TABLE photos ADD COLUMN quality REAL;
+ALTER TABLE photos ADD COLUMN feature_print TEXT;
+ALTER TABLE photos ADD COLUMN burst_id TEXT;
+ALTER TABLE photos ADD COLUMN burst_best INTEGER;
+CREATE INDEX photos_burst_id ON photos(burst_id);
+`;
+
+const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2];
 
 export async function migrate(db: SQLiteDatabase) {
   await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
@@ -134,4 +162,17 @@ export const rowToPhoto = (r: PhotoRow): Photo => ({
   immichEditAssetId: r.immich_edit_asset_id,
   sha1: r.sha1,
   createdAt: r.created_at,
+  culling:
+    r.analysis_version == null || r.analysis_version < 1
+      ? null
+      : {
+          aesthetics: r.aesthetics ?? null,
+          sharpness: r.sharpness ?? null,
+          faces: r.faces ?? 0,
+          eyesClosed: r.eyes_closed ?? 0,
+          faceQuality: r.face_quality ?? null,
+          quality: r.quality ?? null,
+          burstId: r.burst_id ?? null,
+          burstBest: r.burst_best === 1,
+        },
 });

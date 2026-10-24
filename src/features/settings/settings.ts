@@ -10,6 +10,8 @@ export type Settings = {
   photosAlbumName: string;
   exportFormat: 'jpeg' | 'heif';
   exportQuality: number;
+  /** HEIF export of RAW edits with an HDR gain map. */
+  exportHdr: boolean;
   immich: {
     url: string;
     mode: 'off' | 'manual' | 'auto';
@@ -37,6 +39,7 @@ export const DEFAULT_SETTINGS: Settings = {
   photosAlbumName: 'Umbra',
   exportFormat: 'jpeg',
   exportQuality: 0.9,
+  exportHdr: false,
   immich: { url: '', mode: 'off', wifiOnly: true, album: { kind: 'none' }, offloadOriginals: false, localQuotaGb: 20 },
   camera: { host: '', model: '', auth: 'ssh', fingerprint: '', guid: '', importRaw: true, mode: 'smartphone', bleId: '', gps: false },
 };
@@ -69,6 +72,7 @@ export function mergeSettings(raw: unknown, defaults: Settings = DEFAULT_SETTING
     exportFormat: oneOf(r.exportFormat, ['jpeg', 'heif'], defaults.exportFormat),
     exportQuality:
       typeof r.exportQuality === 'number' && r.exportQuality >= 0.1 && r.exportQuality <= 1 ? r.exportQuality : defaults.exportQuality,
+    exportHdr: bool(r.exportHdr, defaults.exportHdr),
     immich: {
       url: str(im.url, d.url),
       mode: oneOf(im.mode, ['off', 'manual', 'auto'], d.mode),

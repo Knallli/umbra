@@ -6,6 +6,7 @@ import { router } from 'expo-router';
 import { useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CullingCard } from '@/components/CullingCard';
 import { Icon } from '@/components/Icon';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { color, radius, space, type } from '@/design/tokens';
@@ -155,6 +156,7 @@ export default function ImportScreen() {
 function Result({ summary, cancelled }: { summary: ImportSummary; cancelled: boolean }) {
   const { imported, duplicates, inImmich, failed, warnings } = summary;
   return (
+    <>
     <View style={styles.card}>
       <Text style={styles.sectionTitle}>{de.import.summary}</Text>
       {cancelled && <Text style={styles.caption}>{de.import.cancelled}</Text>}
@@ -174,6 +176,8 @@ function Result({ summary, cancelled }: { summary: ImportSummary; cancelled: boo
       ))}
       {imported > 0 && <PrimaryButton variant="secondary" label={de.import.toLibrary} onPress={() => router.navigate('/')} />}
     </View>
+    {imported > 0 && summary.sessionId && <CullingCard sessionId={summary.sessionId} />}
+    </>
   );
 }
 

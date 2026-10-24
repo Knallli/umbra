@@ -33,6 +33,11 @@ describe('recipe', () => {
     expect(r.crop).toEqual({ x: 0, y: 0.1, w: 1, h: 0.5, angle: 45, aspect: 'free' });
   });
 
+  it('keeps the crop inside the frame and at least 1 %', () => {
+    const r = mergeRecipe(NEUTRAL_RECIPE, { crop: { x: 0.9, y: 1, w: 0.5, h: 0, angle: 0, aspect: 'free' } });
+    expect(r.crop).toEqual({ x: 0.5, y: 0.99, w: 0.5, h: 0.01, angle: 0, aspect: 'free' });
+  });
+
   it('preset applies everything except crop', () => {
     const crop = { x: 0.1, y: 0.1, w: 0.5, h: 0.5, angle: 3, aspect: '1:1' as const };
     const photo = mergeRecipe(NEUTRAL_RECIPE, { crop, exposure: 2, saturation: 40 });
@@ -80,5 +85,31 @@ describe('history', () => {
     expect(run(s, { type: 'undo' }).present.contrast).toBe(10);
     for (let i = 0; i < MAX_HISTORY + 20; i++) s = run(s, { type: 'set', key: 'contrast', value: (i % 99) + 1 });
     expect(s.past).toHaveLength(MAX_HISTORY);
+  });
+});
+
+describe('recipe v2', () => {
+  it('upgrades a stored v1 recipe with neutral new fields', () => {
+    const v1 = { version: 1, exposure: 0.5, curve: [[0, 0], [1, 1]], hsl: {}, crop: null } as never;
+    const r = clampRecipe(v1);
+    expect(r.version).toBe(2);
+    expect(r.exposure).toBe(0.5);
+    expect(r.clarity).toBe(0);
+    expect(r.grading.midtones).toEqual({ hue: 0, sat: 0 });
+    expect(r.subject).toBeNull();
+    expect(isNeutral(mergeRecipe(r, { exposure: 0 }))).toBe(true);
+  });
+
+  it('clamps one-sided sliders, grading and subject', () => {
+    const r = mergeRecipe(NEUTRAL_RECIPE, {
+      sharpen: -20, grain: 300,
+      grading: { shadows: { hue: 400, sat: 150 }, midtones: { hue: 10, sat: 5 }, highlights: { hue: -5, sat: 0 }, balance: 999 },
+      subject: { fg: { exposure: 9, contrast: 0, clarity: 0, saturation: 0, temperature: 0 }, bg: { exposure: 0, contrast: 0, clarity: 0, saturation: 0, temperature: 0, blur: 500 } },
+    });
+    expect([r.sharpen, r.grain]).toEqual([0, 100]);
+    expect(r.grading).toEqual({ shadows: { hue: 360, sat: 100 }, midtones: { hue: 10, sat: 5 }, highlights: { hue: 0, sat: 0 }, balance: 100 });
+    expect(r.subject?.fg.exposure).toBe(3);
+    expect(r.subject?.bg.blur).toBe(100);
+    expect(isNeutral(r)).toBe(false);
   });
 });

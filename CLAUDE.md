@@ -45,6 +45,24 @@ Follow Expo's development-build flow. Test on Simon's real iPhone ("iPhone von S
 
 Expo CLI must be logged in with the same account as the Expo MCP (`bunx expo login`).
 
+## Build speed (agents)
+
+A full app build from a fresh DerivedData takes ~10 min; an incremental module build takes seconds. Rules:
+
+- **Native compile check = module scheme, not the app.** Each native module has its own pod scheme (`ImageEngine`, `CameraLink`):
+  ```bash
+  LANG=en_US.UTF-8 xcodebuild -workspace ios/Umbra.xcworkspace -scheme ImageEngine -configuration Debug \
+    -destination 'id=5060A22C-241A-4856-AE28-47E87DA811FF' \
+    -quiet COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | grep -E "error:|warning:.*modules/"
+  ```
+- **One shared, persistent DerivedData: Xcode's default** (no `-derivedDataPath`), the same one `expo run:ios` uses, so it stays warm. Never a fresh or per-agent path (that rebuilds React Native from scratch). Only one xcodebuild at a time.
+- **Concrete destination** (`id=<UDID>`), never `generic/platform=…` (builds every architecture).
+- `-quiet` and `COMPILER_INDEX_STORE_ENABLE=NO` always; filter output with grep instead of reading full logs.
+- **Full app build only when installing** (to the simulator or iPhone), with the default DerivedData; JS-only changes never need a build (Metro Fast Refresh).
+- Don't `prebuild --clean` or `pod install` unless native dependencies or config plugins changed.
+- **Builds run in the foreground** with a long timeout (up to 600000 ms); an incremental app build fits easily. Never start a build in the background and then wait for it, and never "wait on a build log": if no xcodebuild process is running (`pgrep -fl xcodebuild`), there is nothing to wait for — continue.
+- Never `sleep` (not in commands, not in loops). Wait for real output.
+
 ## Structure
 
 ```

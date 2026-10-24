@@ -1,6 +1,6 @@
 import { getDb } from '@/lib/db';
 import Storage from 'expo-sqlite/kv-store';
-import { dayKey, deletePhoto, dropImmichDuplicates, pairOrphans } from './repo';
+import { dayKey, deletePhoto, dropImmichDuplicates, filterCounts, listPhotos, pairOrphans } from './repo';
 
 jest.mock('@/lib/db', () => ({ getDb: jest.fn(), rowToPhoto: (r: object) => r, toRel: (u: string) => u }));
 jest.mock('@/lib/fs', () => ({ removeFile: jest.fn() }));
@@ -51,4 +51,30 @@ it('deletePhoto keeps a sibling from another source and only unpairs it', async 
   await deletePhoto('jpg');
   expect(getAllAsync.mock.calls[0][1]).toEqual(['jpg', 'immich-s']);
   expect(runAsync.mock.calls.map((c) => [c[0].split(' ')[0], c[1]])).toEqual([['UPDATE', ['jpg']], ['DELETE', ['jpg']]]);
+});
+
+it('filterCounts and listPhotos apply the type and album filter to the grid query', async () => {
+  const getFirstAsync = jest.fn(async (_sql: string, _args: unknown[]) => ({ all: 5, picks: 2, rated: null, rejected: 1 }));
+  const getAllAsync = jest.fn(async (_sql: string, _args: unknown[]) => [] as object[]);
+  (getDb as jest.Mock).mockResolvedValue({ getFirstAsync, getAllAsync });
+  expect(await filterCounts({ type: 'raw', albumId: 'a1' })).toEqual({ all: 5, picks: 2, rated: 0, rejected: 1, best: 0, blurry: 0, eyes: 0, bursts: 0 });
+  expect(getFirstAsync.mock.calls[0][0]).toContain('r.id IS NOT NULL');
+  expect(getFirstAsync.mock.calls[0][1]).toEqual(['a1']);
+  await listPhotos({ type: 'jpeg' });
+  expect(getAllAsync.mock.calls[0][0]).toContain("p.kind != 'raw' AND r.id IS NULL");
+});
+
+it('culling filters never suggest rejected photos and a burst scope lists all members', async () => {
+  const getFirstAsync = jest.fn(async (_sql: string, _args: unknown[]) => ({ all: 9, blurry: 3, bursts: 2 }));
+  const getAllAsync = jest.fn(async (_sql: string, _args: unknown[]) => [{ id: 'a', kind: 'jpeg', burst_size: 4 }] as object[]);
+  (getDb as jest.Mock).mockResolvedValue({ getFirstAsync, getAllAsync });
+  expect(await filterCounts({ sessionId: 's1' })).toMatchObject({ all: 9, blurry: 3, bursts: 2, best: 0 });
+  expect(getFirstAsync.mock.calls[0][0]).toContain("p.sharpness < 0.3 AND p.flag IS NOT 'reject'");
+  expect(getFirstAsync.mock.calls[0][1]).toEqual(['s1']);
+  const [{ data }] = await listPhotos({ filter: 'bursts' });
+  expect(getAllAsync.mock.calls[0][0]).toContain('p.burst_best = 1');
+  expect((data[0] as { burstSize: number }).burstSize).toBe(4);
+  await listPhotos({ filter: 'blurry', burstId: 'b-1' });
+  expect(getAllAsync.mock.calls[1][0]).not.toContain('p.sharpness < 0.3');
+  expect(getAllAsync.mock.calls[1][1]).toEqual(['b-1']);
 });

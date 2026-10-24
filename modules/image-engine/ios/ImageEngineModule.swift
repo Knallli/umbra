@@ -26,6 +26,37 @@ struct CropValue: Record {
   @Field var aspect: String = "free"
 }
 
+struct GradeWheelValue: Record {
+  @Field var hue: Double = 0
+  @Field var sat: Double = 0
+}
+
+struct GradingValue: Record {
+  @Field var shadows: GradeWheelValue = GradeWheelValue()
+  @Field var midtones: GradeWheelValue = GradeWheelValue()
+  @Field var highlights: GradeWheelValue = GradeWheelValue()
+  @Field var balance: Double = 0
+}
+
+struct MaskAdjustValue: Record {
+  @Field var exposure: Double = 0
+  @Field var contrast: Double = 0
+  @Field var clarity: Double = 0
+  @Field var saturation: Double = 0
+  @Field var temperature: Double = 0
+  @Field var blur: Double = 0 // background only
+}
+
+struct SubjectValue: Record {
+  @Field var fg: MaskAdjustValue = MaskAdjustValue()
+  @Field var bg: MaskAdjustValue = MaskAdjustValue()
+}
+
+struct SubjectOptions: Record {
+  @Field var maxDimension: Double?
+}
+
+// Every field defaults to neutral so stored version-1 recipes still decode.
 struct RecipeValue: Record {
   @Field var exposure: Double = 0
   @Field var contrast: Double = 0
@@ -33,13 +64,27 @@ struct RecipeValue: Record {
   @Field var shadows: Double = 0
   @Field var whites: Double = 0
   @Field var blacks: Double = 0
+  @Field var texture: Double = 0
+  @Field var clarity: Double = 0
+  @Field var dehaze: Double = 0
   @Field var temperature: Double = 0
   @Field var tint: Double = 0
   @Field var vibrance: Double = 0
   @Field var saturation: Double = 0
+  @Field var sharpen: Double = 0
+  @Field var noise: Double = 0
+  @Field var colorNoise: Double = 0
+  @Field var vignette: Double = 0
+  @Field var grain: Double = 0
   @Field var curve: [[Double]] = []
   @Field var hsl: [String: HslValue] = [:]
+  @Field var grading: GradingValue = GradingValue()
+  @Field var subject: SubjectValue?
   @Field var crop: CropValue?
+}
+
+struct AutoOptions: Record {
+  @Field var subject: Bool = false
 }
 
 struct RenderOptions: Record {
@@ -47,23 +92,48 @@ struct RenderOptions: Record {
   @Field var format: String = "jpeg"
   @Field var quality: Double?
   @Field var destUri: String?
+  @Field var hdr: Bool?
 }
 
 public class ImageEngineModule: Module {
+  /// Expo may run AsyncFunctions concurrently; the decode cache (Source.Entry) is mutated outside its lock,
+  /// so everything that touches it runs on this one serial queue.
+  static let queue = DispatchQueue(label: "de.rahns.umbra.image-engine", qos: .userInitiated)
+
   public func definition() -> ModuleDefinition {
     Name("ImageEngine")
 
-    // Expo runs AsyncFunctions on a background serial queue (never the main thread).
     AsyncFunction("render") { (src: String, recipe: RecipeValue?, opts: RenderOptions) -> String in
       try Pipeline.render(src: src, recipe: recipe, opts: opts)
-    }
+    }.runOnQueue(Self.queue)
 
-    AsyncFunction("autoEnhance") { (src: String) -> [String: Any] in
-      try AutoEnhance.run(src: src)
-    }
+    AsyncFunction("autoEnhance") { (src: String, opts: AutoOptions?) -> [String: Any] in
+      try AutoEnhance.run(src: src, subject: opts?.subject ?? false)
+    }.runOnQueue(Self.queue)
+
+    AsyncFunction("histogram") { (uri: String) -> [String: Any] in
+      try Analysis.histogram(uri: uri)
+    }.runOnQueue(Self.queue)
+
+    AsyncFunction("subjectMask") { (src: String, opts: SubjectOptions?) -> [String: Any]? in
+      try Subject.maskFile(src: src, maxDimension: opts?.maxDimension ?? 1600)
+    }.runOnQueue(Self.queue)
+
+    AsyncFunction("analyze") { (src: String) -> [String: Any] in
+      try Culling.run(src: src)
+    }.runOnQueue(Self.queue)
 
     AsyncFunction("readMetadata") { (src: String) -> [String: Any] in
       try Metadata.read(src: src)
+    }
+
+    View(ImageEngineView.self) {
+      Events("onRendered", "onHistogram")
+      Prop("src") { (view: ImageEngineView, v: String?) in view.update { $0.src = v } }
+      Prop("recipe") { (view: ImageEngineView, v: RecipeValue?) in view.update { $0.recipe = v } }
+      Prop("showOriginal") { (view: ImageEngineView, v: Bool?) in view.update { $0.showOriginal = v ?? false } }
+      Prop("hdr") { (view: ImageEngineView, v: Bool?) in view.update { $0.hdr = v ?? false } }
+      Prop("histogram") { (view: ImageEngineView, v: Bool?) in view.update { $0.histogram = v ?? false } }
     }
   }
 }

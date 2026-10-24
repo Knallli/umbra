@@ -1,16 +1,20 @@
-import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
-import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { ActionSheetIOS, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActionSheetIOS, Alert, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { FlatList } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ActionButton } from '@/components/ActionButton';
 import { ExifPanel } from '@/components/ExifPanel';
+import { GlassBar } from '@/components/GlassBar';
 import { Icon, IconButton } from '@/components/Icon';
 import { PrimaryButton } from '@/components/PrimaryButton';
+import { QualityBadges } from '@/components/QualityBadges';
 import { Rating } from '@/components/Rating';
 import { RawBadge } from '@/components/RawBadge';
-import { color, radius, space, type } from '@/design/tokens';
+import { ZoomableImage } from '@/components/ZoomableImage';
+import { color, motion, radius, space, type } from '@/design/tokens';
 import { exportPhotos, sharePhoto } from '@/features/export/export';
 import { addToAlbum, createAlbum, deletePhoto, getPair, listAlbums, setFlag, setRating } from '@/features/library/repo';
 import { ensurePreview } from '@/features/immich/library';
@@ -18,27 +22,61 @@ import { useLibrary } from '@/features/library/store';
 import { useSettings } from '@/features/settings/settings';
 import de from '@/i18n/de';
 import type { Photo } from '@/lib/db';
+import type { LibraryItem } from '@/features/library/repo';
 
+type Page = { id: string; previewUri: string; width: number | null; height: number | null };
 type Loaded = { cover: Photo; hasRaw: boolean } | 'missing' | null;
 
 export default function PhotoScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
   const version = useLibrary((s) => s.version);
+  const items = useLibrary((s) => s.items);
+  const [currentId, setCurrentId] = useState(id);
   const [data, setData] = useState<Loaded>(null);
   const [chrome, setChrome] = useState(true);
+  const [zoomed, setZoomed] = useState(false);
   const [info, setInfo] = useState(false);
   const [busy, setBusy] = useState(false);
+  const chromeOpacity = useSharedValue(1);
 
   useEffect(() => {
     let alive = true;
-    void getPair(id).then((p) => alive && setData(p ? { cover: p.cover, hasRaw: !!p.raw } : 'missing'));
+    void getPair(currentId).then((p) => alive && setData(p ? { cover: p.cover, hasRaw: !!p.raw } : 'missing'));
     return () => {
       alive = false;
     };
-  }, [id, version]);
+  }, [currentId, version]);
 
-  useEffect(() => void ensurePreview(id).catch(() => undefined), [id]); // Immich-only photos arrive with a thumbnail-sized preview
+  useEffect(() => void ensurePreview(currentId).catch(() => undefined), [currentId]); // Immich-only photos arrive with a thumbnail-sized preview
+
+  useEffect(() => {
+    chromeOpacity.value = withTiming(chrome ? 1 : 0, { duration: motion.base });
+  }, [chrome, chromeOpacity]);
+  const chromeStyle = useAnimatedStyle(() => ({ opacity: chromeOpacity.value }));
+
+  // Pages: the grid order the viewer was opened from; a deep link without it shows just this photo.
+  // Frozen at open: unpicking/rejecting/rating in a filtered view must not remove the current page. Per-item fields stay live via `liveById`.
+  const [snapshot, setSnapshot] = useState<LibraryItem[] | null>(null);
+  if (snapshot === null && items.some((p) => p.id === id)) setSnapshot(items);
+  const liveById = useMemo(() => new Map(items.map((p) => [p.id, p])), [items]);
+  const startIndex = snapshot ? snapshot.findIndex((p) => p.id === id) : -1;
+  const pages: Page[] = snapshot ?? (data && data !== 'missing' ? [data.cover] : []);
+  const index = Math.max(0, pages.findIndex((p) => p.id === currentId));
+
+  const onViewable = useCallback(({ viewableItems }: { viewableItems: { item: Page; isViewable: boolean }[] }) => {
+    const next = viewableItems.find((v) => v.isViewable)?.item;
+    if (next) {
+      setCurrentId((cur) => {
+        if (cur !== next.id) {
+          void Haptics.selectionAsync();
+          setZoomed(false);
+        }
+        return next.id;
+      });
+    }
+  }, []);
 
   if (data === 'missing' || data === null) {
     return (
@@ -48,7 +86,9 @@ export default function PhotoScreen() {
       </View>
     );
   }
-  const { cover: photo, hasRaw } = data;
+  // `data` still belongs to the previous page until the new getPair resolves; never act on that photo.
+  const photo: Photo = data.cover.id === currentId ? data.cover : (liveById.get(currentId) ?? pages[index] as LibraryItem ?? data.cover);
+  const hasRaw = data.cover.id === currentId ? data.hasRaw : false;
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -107,37 +147,71 @@ export default function PhotoScreen() {
     void setFlag(photo.id, photo.flag === flag ? null : flag);
   };
 
+  const pageLabel = `${de.photo.photo}${pages.length > 1 ? `, ${de.photo.counter(index + 1, pages.length)}` : ''}`;
+  const toggleChrome = () => setChrome((c) => !c);
+
   return (
-    <View style={styles.screen}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={() => setChrome((c) => !c)} accessibilityLabel={de.photo.photo}>
-        <Image
-          source={{ uri: photo.previewUri }}
-          recyclingKey={`${photo.id}-${photo.previewUri}`}
-          cachePolicy="memory-disk"
-          contentFit="contain"
-          transition={0}
-          style={StyleSheet.absoluteFill}
+      <View style={styles.screen}>
+        <Stack.Screen options={{ fullScreenGestureEnabled: false }} />
+        <StatusBar hidden={!chrome} animated />
+        <FlatList
+          data={pages}
+          keyExtractor={(p) => p.id}
+          horizontal
+          pagingEnabled
+          scrollEnabled={!zoomed}
+          showsHorizontalScrollIndicator={false}
+          initialScrollIndex={Math.max(0, startIndex)}
+          getItemLayout={(_, i) => ({ length: width, offset: width * i, index: i })}
+          windowSize={3}
+          maxToRenderPerBatch={2}
+          initialNumToRender={1}
+          onViewableItemsChanged={onViewable}
+          viewabilityConfig={{ itemVisiblePercentThreshold: 60 }}
+          renderItem={({ item }) => {
+            const uri = item.id === photo.id ? photo.previewUri : (liveById.get(item.id)?.previewUri ?? item.previewUri);
+            return (
+            <ZoomableImage
+              uri={uri}
+              recyclingKey={`${item.id}-${uri}`}
+              width={width}
+              height={height}
+              aspect={item.width && item.height ? item.width / item.height : 1.5}
+              active={item.id === currentId}
+              isZoomed={zoomed}
+              label={pageLabel}
+              onZoomChange={item.id === currentId ? setZoomed : () => undefined}
+              onTap={toggleChrome}
+            />
+            );
+          }}
         />
-      </Pressable>
 
-      {chrome && (
-        <>
-          <View style={[styles.top, { paddingTop: insets.top }]} pointerEvents="box-none">
+        <Animated.View style={[styles.top, { paddingTop: insets.top }, chromeStyle]} pointerEvents={chrome ? 'box-none' : 'none'}>
+          <GlassBar style={styles.circle}>
             <IconButton name="chevron.backward" label={de.common.back} tint={color.text} onPress={() => router.back()} />
-            <View style={styles.topRight}>
+          </GlassBar>
+          {pages.length > 1 && (
+            <GlassBar style={styles.counter}>
+              <Text style={styles.counterText} accessibilityLabel={de.photo.counter(index + 1, pages.length)}>{de.photo.counter(index + 1, pages.length)}</Text>
               {hasRaw && <RawBadge />}
-              <IconButton name="info.circle" label={de.photo.info} onPress={() => setInfo(true)} />
-              <IconButton name="square.and.arrow.up" label={de.photo.share} onPress={() => void run(() => sharePhoto(photo.id))} />
-            </View>
-          </View>
+            </GlassBar>
+          )}
+          <GlassBar>
+            <IconButton name="info.circle" label={de.photo.info} tint={color.text} onPress={() => setInfo(true)} />
+            <IconButton name="square.and.arrow.up" label={de.photo.share} tint={color.text} onPress={() => void run(() => sharePhoto(photo.id))} />
+          </GlassBar>
+        </Animated.View>
 
-          <View style={[styles.bottom, { paddingBottom: insets.bottom + space.sm }]}>
-            {photo.localUri === null && (
-              <View style={styles.immich}>
-                <Icon name="icloud" size={14} tint={color.success} />
-                <Text style={[type.caption, { color: color.success }]}>{de.photo.inImmich}</Text>
-              </View>
-            )}
+        <Animated.View style={[styles.bottom, { paddingBottom: insets.bottom + space.xs }, chromeStyle]} pointerEvents={chrome ? 'box-none' : 'none'}>
+          <QualityBadges culling={photo.culling} />
+          {photo.localUri === null && (
+            <View style={styles.immich}>
+              <Icon name="icloud" size={14} tint={color.success} />
+              <Text style={[type.caption, { color: color.success }]}>{de.photo.inImmich}</Text>
+            </View>
+          )}
+          <GlassBar style={styles.panel}>
             <View style={styles.rateRow}>
               <Rating value={photo.rating} onChange={(n) => void setRating(photo.id, n)} />
               <View style={{ flexDirection: 'row' }}>
@@ -148,7 +222,7 @@ export default function PhotoScreen() {
                   onPress={() => toggleFlag('pick')}
                 />
                 <IconButton
-                  name="xmark.circle"
+                  name={photo.flag === 'reject' ? 'xmark.circle.fill' : 'xmark.circle'}
                   tint={photo.flag === 'reject' ? color.danger : color.textSecondary}
                   label={photo.flag === 'reject' ? de.photo.unreject : de.photo.reject}
                   onPress={() => {
@@ -158,18 +232,18 @@ export default function PhotoScreen() {
                 />
               </View>
             </View>
-            <PrimaryButton label={de.photo.edit} onPress={() => router.push(`/edit/${photo.id}`)} />
             <View style={styles.actions}>
-              <ActionButton icon="square.and.arrow.down" label={de.photo.export} onPress={() => void onExport()} disabled={busy} />
-              <ActionButton icon="square.and.arrow.up" label={de.photo.share} onPress={() => void run(() => sharePhoto(photo.id))} disabled={busy} />
-              <ActionButton icon="rectangle.stack.badge.plus" label={de.photo.toAlbum} onPress={() => void onAlbum()} disabled={busy} />
-              <ActionButton icon="trash" label={de.photo.delete} onPress={onDelete} danger disabled={busy} />
+              <View style={{ flex: 1 }}>
+                <PrimaryButton testID="photo-edit" label={de.photo.edit} onPress={() => router.push(`/edit/${photo.id}`)} />
+              </View>
+              <IconButton name="square.and.arrow.down" label={de.photo.export} tint={color.text} disabled={busy} onPress={() => void onExport()} />
+              <IconButton name="rectangle.stack.badge.plus" label={de.photo.toAlbum} tint={color.text} disabled={busy} onPress={() => void onAlbum()} />
+              <IconButton name="trash" label={de.photo.delete} tint={color.danger} disabled={busy} onPress={onDelete} />
             </View>
-          </View>
-        </>
-      )}
-      <ExifPanel photo={photo} open={info} onOpenChange={setInfo} />
-    </View>
+          </GlassBar>
+        </Animated.View>
+        <ExifPanel photo={photo} open={info} onOpenChange={setInfo} />
+      </View>
   );
 }
 
@@ -177,10 +251,13 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   center: { alignItems: 'center', justifyContent: 'center', gap: space.md },
   body: { ...type.body, color: color.textSecondary },
-  top: { position: 'absolute', top: 0, left: space.xxs, right: space.xxs, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  topRight: { flexDirection: 'row', alignItems: 'center', gap: space.xxs },
-  bottom: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: color.overlay, paddingHorizontal: space.md, paddingTop: space.xs, gap: space.xs },
-  immich: { flexDirection: 'row', alignItems: 'center', gap: space.xxs, alignSelf: 'flex-start', backgroundColor: color.surfaceRaised, borderRadius: radius.pill, paddingHorizontal: space.xs, paddingVertical: space.xxs },
+  top: { position: 'absolute', top: 0, left: space.sm, right: space.sm, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  circle: { width: 44, height: 44, justifyContent: 'center' },
+  counter: { gap: space.xs, paddingHorizontal: space.sm, height: 36 },
+  counterText: { ...type.value, color: color.text },
+  bottom: { position: 'absolute', left: space.sm, right: space.sm, bottom: 0, gap: space.xs },
+  immich: { flexDirection: 'row', alignItems: 'center', gap: space.xxs, alignSelf: 'center', backgroundColor: color.surfaceRaised, borderRadius: radius.pill, paddingHorizontal: space.xs, paddingVertical: space.xxs },
+  panel: { flexDirection: 'column', alignItems: 'stretch', borderRadius: radius.lg, paddingHorizontal: space.sm, paddingVertical: space.xs, gap: space.xxs },
   rateRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  actions: { flexDirection: 'row' },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: space.xxs },
 });
