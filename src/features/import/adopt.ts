@@ -47,7 +47,7 @@ export async function adoptOriginal(p: Photo, copy: File): Promise<Photo> {
       await enqueue(p.id, 'original');
       void kickQueue();
     }
-    return (await getPhoto(p.id)) ?? p;
+    return (await getPhoto(p.id)) ?? { ...p, localUri: copy.uri };
   } catch {
     return { ...p, localUri: copy.uri };
   }
