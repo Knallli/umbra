@@ -66,12 +66,16 @@
     "testPathIgnorePatterns": [
       "/node_modules/",
       "/ios/",
-      "/.tools/"
+      "/.tools/",
+      "/.claude/"
     ],
     "moduleNameMapper": {
       "^@/(.*)$": "<rootDir>/src/$1",
       "^image-engine$": "<rootDir>/modules/image-engine",
       "^camera-link$": "<rootDir>/modules/camera-link"
-    }
+    },
+    "modulePathIgnorePatterns": [
+      "<rootDir>/.claude/"
+    ]
   }
 }
