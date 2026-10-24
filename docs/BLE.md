@@ -78,4 +78,5 @@ FF01 writes: half press `01 07`/`01 06`, full press `01 09`/`01 08`; photo = `01
 - Info.plist: `NSBluetoothAlwaysUsageDescription`, `NSLocationWhenInUseUsageDescription`, `NSLocationAlwaysAndWhenInUseUsageDescription` (German), `UIBackgroundModes` = `bluetooth-central`, `location`.
 - Entitlements: `com.apple.developer.networking.HotspotConfiguration`, `com.apple.developer.networking.wifi-info` (SSID check).
 - Location runs natively (`CLLocationManager`, `allowsBackgroundLocationUpdates`, `pausesLocationUpdatesAutomatically = false`); ask When In Use first, then Always. GPS push must not depend on JS running.
+- Location updates only run while the BLE link is up (started in the BLE ready callback, stopped on disconnect). Accuracy and send cadence: CONTRACTS §7, ADR 0012.
 - Open question (test on hardware): does a BLE location link count as "connected to a smartphone" and block PC Remote [sony]?

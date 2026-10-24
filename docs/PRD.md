@@ -32,13 +32,14 @@ iPhone only, iOS 18+, German UI only, TestFlight distribution, no paywall, no te
 | Batch | Apply preset, batch export |
 | Export | JPEG, HEIF, original RAW; share sheet; setting "Also save to Photos" |
 | Wi-Fi import (primary) | Pair with the a6700 over SSH (Access Authentication), BLE-assisted connection setup, import all new or pick from a card browser, RAW optional; USB-C mass storage as fallback (docs/PTPIP.md) |
+| Auto-pull | While the app is open (and the camera is reachable on the home network, or switched on with BLE): thumbnail rows for new shots, optionally the originals too; storage badge per photo (camera / iPhone / cloud); RAW edits fetch the original from Immich or the camera first (ADR 0012) |
 | GPS | Push the iPhone location to the camera over BLE so photos are geotagged |
 | Immich | API-key auth; upload originals on import and edits on save; modes off/manual/auto; Wi-Fi only toggle; album setting none/fixed/per session; optional "offload originals" (local delete only after server checksum verification, rehydrate on demand) |
 
 ## Later
+- True background pull (BLE wake while the app is closed), see ADR 0012
 - Remote shutter and live view
 - Remote camera settings
-- Background auto-import
 - AI retouching: skin retouch, background blur/remove, eyes/teeth
 
 ## Success criteria

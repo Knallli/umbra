@@ -1,7 +1,7 @@
 import { File } from 'expo-file-system';
 import { getPhoto, patchPhoto } from '@/features/library/repo';
 import { getSettings } from '@/features/settings/settings';
-import { getDb } from '@/lib/db';
+import { getDb, type Photo } from '@/lib/db';
 import { docDir, ensureDir, removeFile, uniqueFile } from '@/lib/fs';
 import { getClient } from './client';
 
@@ -73,34 +73,81 @@ export async function offloadEligible(): Promise<{ offloaded: number; errors: { 
   return result;
 }
 
-const inflight = new Map<string, Promise<string>>();
-
-/** Returns a readable local URI for the original, downloading it back from Immich if it was offloaded. */
-export function ensureOriginal(photoId: string): Promise<string> {
-  let job = inflight.get(photoId);
-  if (!job) {
-    job = rehydrate(photoId).finally(() => inflight.delete(photoId));
-    inflight.set(photoId, job);
+/** Why an original could not be made available; the UI maps the code to a German reason. */
+export type OriginalErrorCode = 'notFound' | 'unavailable' | 'immichFailed' | 'cameraFailed' | 'checksum';
+export class OriginalError extends Error {
+  constructor(readonly code: OriginalErrorCode, readonly reason?: unknown) {
+    super(`Original unavailable (${code})${reason ? `: ${reason instanceof Error ? reason.message : String(reason)}` : ''}`);
+    this.name = 'OriginalError';
   }
-  return job;
 }
 
-async function rehydrate(photoId: string): Promise<string> {
-  const p = await getPhoto(photoId);
-  if (!p) throw new Error('Photo not found');
-  if (p.localUri && new File(p.localUri).exists) return p.localUri;
-  if (!p.immichAssetId || !p.sha1) throw new Error('Original is not on this device and not backed up to Immich');
+export type OriginalSource = 'immich' | 'camera';
+export type OriginalSources = Record<OriginalSource, (p: Photo, onProgress?: (fraction: number) => void) => Promise<string>>;
 
+/**
+ * Order: the local file, then Immich, then the camera card. The first source that delivers wins; if all fail the last
+ * error is thrown. `onSource` reports which source is being tried (for the loading state).
+ */
+export async function resolveOriginal(
+  p: Photo,
+  sources: OriginalSources,
+  on: { onSource?: (s: OriginalSource) => void; onProgress?: (fraction: number) => void } = {},
+): Promise<string> {
+  if (p.localUri && new File(p.localUri).exists) return p.localUri;
+  const order: OriginalSource[] = [...(p.immichAssetId && p.sha1 ? (['immich'] as const) : []), ...(p.cameraSeenAt !== null ? (['camera'] as const) : [])];
+  if (!order.length) throw new OriginalError('unavailable');
+  let last: OriginalError | undefined;
+  for (const source of order) {
+    on.onSource?.(source);
+    try {
+      return await sources[source](p, on.onProgress);
+    } catch (e) {
+      last = e instanceof OriginalError ? e : new OriginalError(source === 'immich' ? 'immichFailed' : 'cameraFailed', e);
+    }
+  }
+  throw last;
+}
+
+async function fromImmich(p: Photo, onProgress?: (fraction: number) => void): Promise<string> {
   const dir = ensureDir(docDir('originals', p.sessionId));
   const tmp = new File(dir, `${p.id}.part`);
   removeFile(tmp.uri);
-  await (await getClient()).downloadOriginal(p.immichAssetId, tmp);
+  onProgress?.(0); // the Immich client reports no byte progress; the UI shows an indeterminate state
+  await (await getClient()).downloadOriginal(p.immichAssetId!, tmp);
   if ((await tmp.digest('SHA-1')) !== p.sha1) {
     removeFile(tmp.uri);
-    throw new Error('Downloaded original failed checksum verification');
+    throw new OriginalError('checksum');
   }
   const dest = uniqueFile(dir, p.fileName);
   await tmp.move(dest);
   await patchPhoto(p.id, { localUri: dest.uri });
   return dest.uri;
+}
+
+const defaultSources: OriginalSources = {
+  immich: fromImmich,
+  // lazy: the camera layer pulls in native modules the Immich code must not depend on
+  camera: async (p, onProgress) => (await import('@/features/camera/originals')).fetchFromCamera(p, onProgress),
+};
+
+const inflight = new Map<string, Promise<string>>();
+
+/** Returns a readable local URI for the original, fetching it from Immich or the camera if it is not on this device. Throws OriginalError. */
+export function ensureOriginal(
+  photoId: string,
+  on?: { onSource?: (s: OriginalSource) => void; onProgress?: (fraction: number) => void },
+  sources: OriginalSources = defaultSources,
+): Promise<string> {
+  let job = inflight.get(photoId);
+  if (!job) {
+    job = getPhoto(photoId)
+      .then((p) => {
+        if (!p) throw new OriginalError('notFound');
+        return resolveOriginal(p, sources, on);
+      })
+      .finally(() => inflight.delete(photoId));
+    inflight.set(photoId, job);
+  }
+  return job;
 }

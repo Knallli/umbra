@@ -265,3 +265,23 @@ export async function withKeepAwake<T>(fn: () => Promise<T>): Promise<T> {
     release();
   }
 }
+
+let lane: Promise<unknown> = Promise.resolve();
+/**
+ * Runs `fn` on an open camera session, one caller at a time. Reuses a session somebody else opened (the card browser),
+ * otherwise opens one and closes it afterwards.
+ */
+export function withCamera<T>(fn: () => Promise<T>, opts: { homeOnly?: boolean } = {}): Promise<T> {
+  const run = async () => {
+    const reuse = activeMode !== null;
+    if (!reuse) await connectCamera(opts);
+    try {
+      return await fn();
+    } finally {
+      if (!reuse) await closeCamera().catch(() => undefined);
+    }
+  };
+  const p = lane.then(run, run);
+  lane = p.catch(() => undefined);
+  return p;
+}

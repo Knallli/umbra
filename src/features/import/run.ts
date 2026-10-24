@@ -32,7 +32,7 @@ const PREVIEW = 2048;
  * Copies new files from the card into the app, builds thumbs/previews, records them, and queues backups.
  * The source is only ever read.
  */
-export async function runImport(source: { label: string; entries: SourceEntry[] }, onProgress?: ImportProgress, signal?: AbortSignal): Promise<ImportSummary> {
+export async function runImport(source: { label: string; entries: SourceEntry[]; fromCamera?: boolean }, onProgress?: ImportProgress, signal?: AbortSignal): Promise<ImportSummary> {
   const settings = await getSettings();
   const { entries, known } = settings.immich.mode !== 'off' ? await withoutImmichCopies(source.entries) : { entries: source.entries, known: 0 };
   const { toImport, duplicates, pairs } = planImport(entries, await existingKeys());
@@ -73,7 +73,7 @@ export async function runImport(source: { label: string; entries: SourceEntry[] 
         id, sessionId, fileName: entry.name, fileSize: entry.size, fileMtime: entry.mtime, kind: entry.kind, pairId: cover?.id ?? null,
         localUri: copy.uri, previewUri, thumbUri, width: meta.width, height: meta.height, captureDate: meta.captureDate ?? null,
         metadata: meta, rating: 0, flag: null, recipe: null, editedAt: null, editUri: null, photosAssetId: null,
-        immichAssetId: null, immichEditAssetId: null, sha1: await copy.digest('SHA-1'), createdAt: new Date().toISOString(),
+        immichAssetId: null, immichEditAssetId: null, sha1: await copy.digest('SHA-1'), cameraSeenAt: source.fromCamera ? Date.now() : null, createdAt: new Date().toISOString(),
       };
       await insertPhoto(photo);
       inserted = true;

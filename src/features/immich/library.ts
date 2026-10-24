@@ -32,7 +32,7 @@ export function assetToPhoto(a: ImmichSearchAsset, sessionId: string, thumbUri: 
       latitude: x.latitude ?? undefined, longitude: x.longitude ?? undefined,
     },
     rating: Math.max(0, x.rating ?? 0), flag: null, recipe: null, editedAt: null, editUri: null, photosAssetId: null,
-    immichAssetId: a.id, immichEditAssetId: null, sha1: base64ToHex(a.checksum), createdAt: new Date().toISOString(),
+    immichAssetId: a.id, immichEditAssetId: null, sha1: base64ToHex(a.checksum), cameraSeenAt: null, createdAt: new Date().toISOString(),
   };
 }
 

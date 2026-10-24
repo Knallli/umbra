@@ -38,6 +38,7 @@ declare class CameraLinkNative extends NativeModule<CameraLinkEvents> {
   gpsStart(id: string): Promise<void>;
   gpsStop(): Promise<void>;
   gpsStatus(): Promise<GpsStatus>;
+  bleWatch(id: string): Promise<void>;
 }
 
 const native = requireNativeModule<CameraLinkNative>('CameraLink');
@@ -66,6 +67,7 @@ export const leaveCameraWifi = (ssid: string): Promise<void> => native.leaveCame
 export const gpsStart = (id: string): Promise<void> => native.gpsStart(id);
 export const gpsStop = (): Promise<void> => native.gpsStop();
 export const gpsStatus = (): Promise<GpsStatus> => native.gpsStatus();
+export const bleWatch = (id: string): Promise<void> => native.bleWatch(id);
 
 export const onEvent = (cb: CameraLinkEvents['onEvent']) => native.addListener('onEvent', cb);
 export const onProgress = (cb: CameraLinkEvents['onProgress']) => native.addListener('onProgress', cb);

@@ -5,6 +5,14 @@ import { create } from 'zustand';
 
 export type AlbumMode = { kind: 'none' } | { kind: 'fixed'; name: string } | { kind: 'perSession' };
 
+export type AutoPull = {
+  mode: 'off' | 'previews' | 'jpeg' | 'raw' | 'raw+jpeg';
+  trigger: 'open' | 'open+ble';
+  /** Ignore camera shots older than this (epoch ms); null = everything not yet known. */
+  onlyNewSince: number | null;
+  skipLowPower: boolean;
+};
+
 export type Settings = {
   saveToPhotos: boolean;
   photosAlbumName: string;
@@ -31,6 +39,7 @@ export type Settings = {
     mode: 'smartphone' | 'pcRemote';
     bleId: string;
     gps: boolean;
+    autoPull: AutoPull;
   };
 };
 
@@ -41,7 +50,9 @@ export const DEFAULT_SETTINGS: Settings = {
   exportQuality: 0.9,
   exportHdr: false,
   immich: { url: '', mode: 'off', wifiOnly: true, album: { kind: 'none' }, offloadOriginals: false, localQuotaGb: 20 },
-  camera: { host: '', model: '', auth: 'ssh', fingerprint: '', guid: '', importRaw: true, mode: 'smartphone', bleId: '', gps: false },
+  camera: { host: '', model: '', auth: 'ssh', fingerprint: '', guid: '', importRaw: true, mode: 'smartphone', bleId: '', gps: false,
+    autoPull: { mode: 'previews', trigger: 'open+ble', onlyNewSince: null, skipLowPower: true },
+  },
 };
 
 const KEY = 'settings';
@@ -54,6 +65,7 @@ export function mergeSettings(raw: unknown, defaults: Settings = DEFAULT_SETTING
   const d = defaults.immich;
   const cam = isObj(r.camera) ? r.camera : {};
   const cd = defaults.camera;
+  const ap = isObj(cam.autoPull) ? cam.autoPull : {};
   const str = (v: unknown, fallback: string) => (typeof v === 'string' ? v : fallback);
   const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
   const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T) => (options.includes(v as T) ? (v as T) : fallback);
@@ -91,6 +103,12 @@ export function mergeSettings(raw: unknown, defaults: Settings = DEFAULT_SETTING
       mode: oneOf(cam.mode, ['smartphone', 'pcRemote'], cd.mode),
       bleId: str(cam.bleId, cd.bleId),
       gps: bool(cam.gps, cd.gps),
+      autoPull: {
+        mode: oneOf(ap.mode, ['off', 'previews', 'jpeg', 'raw', 'raw+jpeg'], cd.autoPull.mode),
+        trigger: oneOf(ap.trigger, ['open', 'open+ble'], cd.autoPull.trigger),
+        onlyNewSince: typeof ap.onlyNewSince === 'number' && ap.onlyNewSince > 0 ? ap.onlyNewSince : null,
+        skipLowPower: bool(ap.skipLowPower, cd.autoPull.skipLowPower),
+      },
     },
   };
 }

@@ -10,7 +10,7 @@ import { CullingCard } from '@/components/CullingCard';
 import { Icon } from '@/components/Icon';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { color, radius, space, type } from '@/design/tokens';
-import { listContents } from '@/features/camera/contents';
+import { listCatalog } from '@/features/camera/catalog';
 import { cameraErrorMessage, isCameraSetUp } from '@/features/camera/errors';
 import { importFromCamera } from '@/features/camera/import';
 import { closeCamera, connectCamera, withKeepAwake } from '@/features/camera/session';
@@ -61,7 +61,7 @@ export default function ImportScreen() {
       const summary = await withKeepAwake(async () => {
         await connectCamera();
         setState({ phase: 'running', done: 0, total: 0, name: de.import.listing });
-        const contents = await listContents();
+        const contents = await listCatalog();
         return importFromCamera(contents, (done, total, name) => setState({ phase: 'running', done, total, name }), controller.signal);
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);

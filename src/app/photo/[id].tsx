@@ -8,16 +8,19 @@ import { FlatList } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ExifPanel } from '@/components/ExifPanel';
 import { GlassBar } from '@/components/GlassBar';
-import { Icon, IconButton } from '@/components/Icon';
+import { IconButton } from '@/components/Icon';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { QualityBadges } from '@/components/QualityBadges';
+import { StorageBadge } from '@/components/StorageBadge';
 import { Rating } from '@/components/Rating';
 import { RawBadge } from '@/components/RawBadge';
 import { ZoomableImage } from '@/components/ZoomableImage';
+import { formatDateTime } from '@/design/format';
 import { color, motion, radius, space, type } from '@/design/tokens';
 import { exportPhotos, sharePhoto } from '@/features/export/export';
 import { addToAlbum, createAlbum, deletePhoto, getPair, listAlbums, setFlag, setRating } from '@/features/library/repo';
 import { ensurePreview } from '@/features/immich/library';
+import { storageOf } from '@/features/library/storage';
 import { useLibrary } from '@/features/library/store';
 import { useSettings } from '@/features/settings/settings';
 import de from '@/i18n/de';
@@ -205,12 +208,14 @@ export default function PhotoScreen() {
 
         <Animated.View style={[styles.bottom, { paddingBottom: insets.bottom + space.xs }, chromeStyle]} pointerEvents={chrome ? 'box-none' : 'none'}>
           <QualityBadges culling={photo.culling} />
-          {photo.localUri === null && (
-            <View style={styles.immich}>
-              <Icon name="icloud" size={14} tint={color.success} />
-              <Text style={[type.caption, { color: color.success }]}>{de.photo.inImmich}</Text>
-            </View>
-          )}
+          <View style={styles.storage}>
+            <StorageBadge storage={storageOf(photo)} showLabel />
+            {(photo.photosAssetId !== null || photo.cameraSeenAt !== null) && (
+              <Text style={styles.storageNote}>
+                {[photo.photosAssetId !== null && de.storage.inPhotos, photo.cameraSeenAt !== null && de.storage.lastSeen(formatDateTime(new Date(photo.cameraSeenAt).toISOString()))].filter(Boolean).join(' · ')}
+              </Text>
+            )}
+          </View>
           <GlassBar style={styles.panel}>
             <View style={styles.rateRow}>
               <Rating value={photo.rating} onChange={(n) => void setRating(photo.id, n)} />
@@ -256,7 +261,8 @@ const styles = StyleSheet.create({
   counter: { gap: space.xs, paddingHorizontal: space.sm, height: 36 },
   counterText: { ...type.value, color: color.text },
   bottom: { position: 'absolute', left: space.sm, right: space.sm, bottom: 0, gap: space.xs },
-  immich: { flexDirection: 'row', alignItems: 'center', gap: space.xxs, alignSelf: 'center', backgroundColor: color.surfaceRaised, borderRadius: radius.pill, paddingHorizontal: space.xs, paddingVertical: space.xxs },
+  storage: { alignItems: 'center', gap: space.xxs, alignSelf: 'center' },
+  storageNote: { ...type.caption, color: color.textSecondary },
   panel: { flexDirection: 'column', alignItems: 'stretch', borderRadius: radius.lg, paddingHorizontal: space.sm, paddingVertical: space.xs, gap: space.xxs },
   rateRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: space.xxs },

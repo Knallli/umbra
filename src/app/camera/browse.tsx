@@ -10,10 +10,11 @@ import { GRID_COLUMNS, GRID_GAP } from '@/components/PhotoCell';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { RawBadge } from '@/components/RawBadge';
 import { color, radius, space, type } from '@/design/tokens';
-import { listContents, type CameraContent } from '@/features/camera/contents';
-import { cameraErrorMessage } from '@/features/camera/errors';
+import { listCatalog } from '@/features/camera/catalog';
+import type { CameraContent } from '@/features/camera/contents';
+import { cameraErrorHint, cameraErrorMessage } from '@/features/camera/errors';
 import { importFromCamera } from '@/features/camera/import';
-import { closeCamera, connectCamera, thumbnail, withKeepAwake } from '@/features/camera/session';
+import { closeCamera, connectCamera, connectedMode, thumbnail, withKeepAwake } from '@/features/camera/session';
 import { isKnown, type Known } from '@/features/import/plan';
 import { existingKeys } from '@/features/library/repo';
 import de from '@/i18n/de';
@@ -65,6 +66,8 @@ export default function CameraBrowse() {
   const size = Math.floor((width - GRID_GAP * (GRID_COLUMNS - 1)) / GRID_COLUMNS);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
+  const [errorHint, setErrorHint] = useState<string | null>(null);
+  const [via, setVia] = useState<'home' | 'camera'>('home');
   const [contents, setContents] = useState<CameraContent[]>([]);
   const [keys, setKeys] = useState<Known>(new Map());
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -78,14 +81,16 @@ export default function CameraBrowse() {
     (async () => {
       try {
         await connectCamera();
-        const [list, known] = await Promise.all([listContents(), existingKeys()]);
+        const [list, known] = await Promise.all([listCatalog(), existingKeys()]);
         if (!live) return;
+        setVia(connectedMode() === 'smartphone' ? 'camera' : 'home');
         setContents(list.sort((a, b) => b.createdUtc - a.createdUtc));
         setKeys(known);
         setPhase('ready');
       } catch (e) {
         if (!live) return;
         setError(cameraErrorMessage(e));
+        setErrorHint(cameraErrorHint(e));
         setPhase('error');
       }
     })();
@@ -142,11 +147,13 @@ export default function CameraBrowse() {
         <View style={styles.center}>
           <ActivityIndicator color={color.textSecondary} />
           <Text style={styles.caption}>{de.camera.loadingContents}</Text>
+          <Text style={[styles.caption, styles.hint]}>{de.camera.loadingHint}</Text>
         </View>
       )}
       {phase === 'error' && (
         <View style={styles.center}>
           <Text style={[styles.body, { color: color.danger, textAlign: 'center' }]}>{error}</Text>
+          {!!errorHint && <Text style={[styles.caption, styles.hint]}>{errorHint}</Text>}
           <PrimaryButton testID="browse-retry" variant="secondary" label={de.camera.retry} onPress={() => {
               setPhase('loading');
               setAttempt((n) => n + 1);
@@ -155,6 +162,7 @@ export default function CameraBrowse() {
       )}
       {phase === 'ready' && (
         <>
+          <Text style={[styles.caption, styles.notice]} testID="browse-hint">{`${via === 'camera' ? de.camera.viaCamera : de.camera.viaHome} ${de.camera.browseHint}`}</Text>
           {!!notice && <Text style={[styles.caption, styles.notice]}>{notice}</Text>}
           {contents.length === 0 ? (
             <View style={styles.center}>
@@ -207,6 +215,7 @@ const styles = StyleSheet.create({
   action: { ...type.callout, color: color.accent },
   body: { ...type.body, color: color.text },
   caption: { ...type.caption, color: color.textSecondary },
+  hint: { textAlign: 'center', color: color.textTertiary },
   notice: { paddingHorizontal: space.md, paddingVertical: space.xs },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: space.sm, paddingHorizontal: space.lg },
   bottom: { position: 'absolute', left: space.xxs, right: space.xxs, bottom: space.xxs, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' },

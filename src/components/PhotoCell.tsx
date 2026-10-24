@@ -5,15 +5,18 @@ import de from '@/i18n/de';
 import { formatDayHeading } from '@/design/format';
 import { color, radius, space, type } from '@/design/tokens';
 import type { LibraryItem } from '@/features/library/repo';
+import { storageLabel, storageNeedsBadge, storageOf } from '@/features/library/storage';
 import { Icon } from './Icon';
 import { RawBadge } from './RawBadge';
+import { StorageBadge } from './StorageBadge';
 
 export const GRID_COLUMNS = 3;
 export const GRID_GAP = 2;
 
 function photoLabel(p: LibraryItem, day: string) {
   const flag = p.flag === 'pick' ? de.photo.flagPick : p.flag === 'reject' ? de.photo.flagReject : '';
-  return [de.photo.photo, formatDayHeading(day), p.rating ? de.photo.stars(p.rating) : '', flag, p.hasRaw ? de.photo.raw : ''].filter(Boolean).join(', ');
+  const storage = storageOf(p);
+  return [de.photo.photo, formatDayHeading(day), p.rating ? de.photo.stars(p.rating) : '', flag, p.hasRaw ? de.photo.raw : '', storageNeedsBadge(storage) ? storageLabel(storage) : ''].filter(Boolean).join(', ');
 }
 
 export function PhotoCell({
@@ -63,7 +66,12 @@ export function PhotoCell({
             <Text style={styles.stackText}>{stack}</Text>
           </View>
         ) : null}
-        <View style={styles.bottom} pointerEvents="none">
+        {storageNeedsBadge(storageOf(item)) && (
+        <View style={styles.storage} pointerEvents="none">
+          <StorageBadge storage={storageOf(item)} />
+        </View>
+      )}
+      <View style={styles.bottom} pointerEvents="none">
           {item.hasRaw ? <RawBadge /> : <View />}
           <View style={styles.marks}>
             {item.rating > 0 && <Text style={styles.rating} maxFontSizeMultiplier={1.3}>{`${item.rating}★`}</Text>}
@@ -84,6 +92,7 @@ export function PhotoCell({
 
 const styles = StyleSheet.create({
   bottom: { position: 'absolute', left: space.xxs, right: space.xxs, bottom: space.xxs, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' },
+  storage: { position: 'absolute', top: space.xxs, left: space.xxs },
   marks: { flexDirection: 'row', alignItems: 'center', gap: space.xxs },
   rating: { ...type.value, color: color.text, textShadowColor: color.overlay, textShadowRadius: 3 },
   stack: { position: 'absolute', top: space.xxs, left: space.xxs, flexDirection: 'row', alignItems: 'center', gap: space.xxs, backgroundColor: color.overlay, borderRadius: radius.pill, paddingHorizontal: space.xs, paddingVertical: 2 },

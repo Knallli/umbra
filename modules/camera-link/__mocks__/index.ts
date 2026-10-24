@@ -18,3 +18,4 @@ export const onProgress = jest.fn(() => sub);
 export const onDisconnect = jest.fn(() => sub);
 export const onBle = jest.fn(() => sub);
 export const onGps = jest.fn(() => sub);
+export const bleWatch = jest.fn().mockResolvedValue(undefined);

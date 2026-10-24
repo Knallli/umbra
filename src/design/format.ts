@@ -25,3 +25,9 @@ export const spokenSigned = (value: number, decimals: 0 | 1 | 2 = 0) =>
   formatSigned(value, decimals).replace('+', 'plus ').replace('−', 'minus ');
 
 export const formatNumber = (v: number, digits = 1) => num(digits).format(v);
+
+/** "vor 12 s", "vor 3 min", "vor 2 Std." for a past epoch ms. */
+export function formatAgo(ms: number, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  return s < 60 ? `vor ${s} s` : s < 3600 ? `vor ${Math.round(s / 60)} min` : `vor ${Math.round(s / 3600)} Std.`;
+}

@@ -24,5 +24,5 @@ export function wifiSource(contents: CameraContent[], opts: { importRaw: boolean
       });
     }
   }
-  return { label: opts.model || 'camera', entries };
+  return { label: opts.model || 'camera', entries, fromCamera: true };
 }

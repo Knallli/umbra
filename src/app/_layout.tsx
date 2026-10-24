@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { color } from '@/design/tokens';
+import { startAutoPull } from '@/features/camera/autopull';
 import { syncImmichLibrary } from '@/features/immich/library';
 import { startAutoUpload } from '@/features/immich/queue';
 import { useSettings } from '@/features/settings/settings';
@@ -21,12 +22,14 @@ export default function RootLayout() {
 
   useEffect(() => {
     let stop: (() => void) | undefined;
+    let stopPull: (() => void) | undefined;
     (async () => {
       // independent: a failed DB open must not leave the UI on default settings
       const [db, settings] = await Promise.allSettled([getDb(), useSettings.getState().load()]);
       if (db.status === 'rejected') console.warn('db failed', db.reason);
       if (settings.status === 'fulfilled') {
         stop = startAutoUpload();
+        stopPull = startAutoPull();
         void syncImmichLibrary().catch((e) => console.warn('Immich sync failed', e));
       }
     })()
@@ -35,7 +38,10 @@ export default function RootLayout() {
         setReady(true);
         void SplashScreen.hideAsync();
       });
-    return () => stop?.();
+    return () => {
+      stop?.();
+      stopPull?.();
+    };
   }, []);
 
   if (!ready) return null;

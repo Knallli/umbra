@@ -1,6 +1,7 @@
 import { blePair, gpsStart, gpsStatus, gpsStop, onDisconnect, onGps, type GpsStatus } from 'camera-link';
 import { create } from 'zustand';
-import { CameraBusyError, listContents, type CameraContent } from './contents';
+import { listCatalog } from './catalog';
+import { CameraBusyError, type CameraContent } from './contents';
 import { useSettings, getSettings } from '@/features/settings/settings';
 import { closeCamera, connectCamera } from './session';
 
@@ -48,7 +49,7 @@ export const useCamera = create<State>((set, get) => ({
   async refresh() {
     set({ state: 'busy', error: null });
     try {
-      set({ contents: await listContents(), state: 'connected' });
+      set({ contents: await listCatalog(), state: 'connected' });
     } catch (e) {
       // a busy card leaves the session usable; anything else is a dead link
       set({ state: e instanceof CameraBusyError ? 'connected' : 'error', error: message(e) });
