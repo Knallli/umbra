@@ -15,6 +15,9 @@ export type RenderOptions = {
   hdr?: boolean; // HEIF + ISO gain map (RAW sources with extra range); JPEG and other sources stay SDR
 };
 
+/** Scene detected by autoEnhance (ADR 0013). */
+export type Scene = 'portrait' | 'landscape' | 'night' | 'snow' | 'sunset' | 'food' | 'architecture' | 'general';
+
 export type PhotoMetadata = {
   width: number;
   height: number;
@@ -113,7 +116,7 @@ function nativeRecipe(recipe: Recipe | null): Recipe | null {
 
 type ImageEngineNative = {
   render(srcUri: string, recipe: Recipe | null, opts: RenderOptions): Promise<string>;
-  autoEnhance(srcUri: string, opts?: { subject?: boolean }): Promise<Partial<Recipe>>;
+  autoEnhance(srcUri: string, opts?: { subject?: boolean }): Promise<Partial<Recipe> & { scene?: Scene }>;
   histogram(uri: string): Promise<Histogram>;
   subjectMask(srcUri: string, opts?: { maxDimension?: number }): Promise<SubjectMask | null>;
   readMetadata(srcUri: string): Promise<PhotoMetadata>;
@@ -134,8 +137,8 @@ export function render(srcUri: string, recipe: Recipe | null, opts: RenderOption
   return native.render(srcUri, nativeRecipe(recipe), opts);
 }
 
-/** Suggested slider values (never crop); only non-neutral fields are present. */
-export function autoEnhance(srcUri: string, opts?: { subject?: boolean }): Promise<Partial<Recipe>> {
+/** Suggested slider values (never crop; only non-neutral fields) plus the detected `scene`, which is not a recipe field. */
+export function autoEnhance(srcUri: string, opts?: { subject?: boolean }): Promise<Partial<Recipe> & { scene?: Scene }> {
   return native.autoEnhance(srcUri, opts);
 }
 

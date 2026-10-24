@@ -1,4 +1,4 @@
-import { BUILT_IN_LOOKS, blendRecipes, lookTarget, recipeKey, scaleAuto } from './looks';
+import { BUILT_IN_LOOKS, RECOMMENDED_LOOKS, blendRecipes, lookTarget, recipeKey, scaleAuto, sortByScene } from './looks';
 import { clampRecipe, isNeutral, mergeRecipe, NEUTRAL_RECIPE } from './recipe';
 import { toolReset, toolTouched, TOOLS, updateSubject, type Tool } from './tools';
 
@@ -103,5 +103,24 @@ describe('tools', () => {
     const s = updateSubject(null, 'fg', 'exposure', 0.5);
     expect(s?.fg.exposure).toBe(0.5);
     expect(updateSubject(s, 'fg', 'exposure', 0)).toBeNull();
+  });
+});
+
+describe('sortByScene', () => {
+  const items = [{ id: 'none' }, ...BUILT_IN_LOOKS.map((l) => ({ id: l.id })), { id: 'preset:1' }];
+  it('puts Original first, then the scene looks in order, then the rest', () => {
+    const ids = sortByScene(items, 'sunset').map((i) => i.id);
+    expect(ids.slice(0, 4)).toEqual(['none', 'warm', 'vivid', 'film']);
+    expect(ids).toHaveLength(items.length);
+    expect(new Set(ids).size).toBe(items.length);
+    expect(ids.at(-1)).toBe('preset:1');
+  });
+  it('keeps the order for general and unknown scenes', () => {
+    expect(sortByScene(items, 'general')).toEqual(items);
+    expect(sortByScene(items, null)).toEqual(items);
+  });
+  it('only recommends existing built-in looks', () => {
+    const ids = new Set(BUILT_IN_LOOKS.map((l) => l.id));
+    for (const rec of Object.values(RECOMMENDED_LOOKS)) rec.forEach((id) => expect(ids.has(id)).toBe(true));
   });
 });

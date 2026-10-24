@@ -10,7 +10,7 @@ import { render, autoEnhance, histogram, subjectMask, readMetadata, analyze, mas
 
 render(srcUri, recipe | null, { format: 'jpeg' | 'heif', maxDimension?, quality? = 0.9, destUri?, hdr? }): Promise<string> // file:// URI; hdr = HEIF + ISO gain map (RAW with extra range)
 <ImageEngineView src recipe showOriginal? hdr? histogram? style onRendered onHistogram />  // live Metal preview, contain-fit, no files
-autoEnhance(srcUri, { subject? }): Promise<Partial<Recipe>>   // non-neutral slider fields only, never crop
+autoEnhance(srcUri, { subject? }): Promise<Partial<Recipe> & { scene? }>   // non-neutral slider fields only, never crop; scene is not a recipe field
 histogram(uri): Promise<Histogram>
 subjectMask(srcUri, { maxDimension? }): Promise<SubjectMask | null>
 readMetadata(srcUri): Promise<PhotoMetadata>
@@ -43,7 +43,7 @@ Default destination: `<caches>/image-engine/<uuid>.jpg|heic`.
 - `histogram(uri)`: 64 bins r/g/b/luma of the image (<= 512 px, sRGB), tallest bin = 1, plus clip fractions.
 - `analyze(src)`: culling signals on a <= 1024 px decode: Vision aesthetics, face quality and eye openness, re-blur sharpness on the subject region, feature print. Each step is independent; failures are listed in `failed`. See `docs/adr/0009-smart-culling.md`.
 - `subjectMask(src, { maxDimension? = 1600 })`: Vision foreground instances, person segmentation, attention saliency. Grayscale PNG in caches + normalized top-left box, or `null`. The foreground request does not run in the simulator.
-- `autoEnhance(src, { subject? })`: own histogram analysis on a linear proxy (ADR 0007), only non-neutral fields, exposure to 2 decimals, others integers; with `subject` also a mild `subject` object when a mask was found.
+- `autoEnhance(src, { subject? })`: own histogram analysis on a linear proxy (ADR 0007), only non-neutral fields, exposure to 2 decimals, others integers; with `subject` also a mild `subject` object when a mask was found. Also returns `scene` (Vision classification, ADR 0013) and tunes the metering per scene.
 
 - `maskEncode(src)` / `maskFromPrompts(src, prompts)`: tap-to-select masks with SAM 2.1 Tiny (pipeline step after subject, `recipe.masks`). `modelStatus/downloadModel/cancelModelDownload/deleteModel(id)` + `onModelProgress` manage the on-demand models listed in `models.json` (Application Support, excluded from backup). See `docs/adr/0010-tap-to-select-masks-and-on-demand-models.md`.
 

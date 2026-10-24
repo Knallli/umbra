@@ -1,3 +1,4 @@
+import type { Scene } from 'image-engine';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { Slider } from '@/components/Slider';
@@ -10,11 +11,13 @@ import de from '@/i18n/de';
 export type AutoState = { base: Recipe; patch: RecipePatch; strength: number };
 
 /** One prominent Auto action, subject-aware metering, and (while the auto result is untouched) a strength slider. */
-export function AutoPanel({ busy, state, recipe, subject, nothing, onSubject, onAuto, onStrength, onStrengthCommit }: {
+export function AutoPanel({ busy, state, recipe, scene, subject, nothing, onSubject, onAuto, onStrength, onStrengthCommit }: {
   busy: boolean;
   /** Set while the recipe still is the (scaled) auto result. */
   state: AutoState | null;
   recipe: Recipe;
+  /** Scene found by the last Auto run. */
+  scene: Scene | null;
   subject: boolean;
   nothing: boolean;
   onSubject: (v: boolean) => void;
@@ -28,6 +31,7 @@ export function AutoPanel({ busy, state, recipe, subject, nothing, onSubject, on
   return (
     <View style={{ gap: space.sm }}>
       <PrimaryButton testID="auto-run" label={busy ? de.editor.autoRunning : state ? de.editor.autoAgain : de.editor.auto} busy={busy} onPress={onAuto} />
+      {scene && <Text testID="auto-scene" style={[type.callout, { color: color.accent }]}>{de.editor.sceneDetected(de.editor.scenes[scene])}</Text>}
       <View style={styles.row}>
         <View style={{ flex: 1 }}>
           <Text style={[type.callout, { color: color.text }]}>{de.editor.autoSubject}</Text>

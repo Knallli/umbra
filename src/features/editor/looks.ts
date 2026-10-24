@@ -1,3 +1,4 @@
+import type { Scene } from 'image-engine';
 import {
   applyPreset, clampRecipe, HSL_BANDS, mergeRecipe, NEUTRAL_MASK, NEUTRAL_RECIPE, SLIDER_KEYS,
   type CurvePoint, type GradeWheel, type MaskAdjust, type Recipe, type RecipePatch, type Subject,
@@ -139,3 +140,22 @@ export const BUILT_IN_LOOKS: Look[] = [
   { id: 'bw', patch: { saturation: -100, contrast: 12, clarity: 12, highlights: -15, shadows: 12, curve: SOFT_S } },
   { id: 'bwContrast', patch: { saturation: -100, contrast: 30, clarity: 25, blacks: -25, whites: 15, highlights: -20, dehaze: 10, grain: 18, vignette: -20, curve: STRONG_S } },
 ];
+
+/** Built-in looks that suit a detected scene, best first (ADR 0013). */
+export const RECOMMENDED_LOOKS: Record<Scene, string[]> = {
+  portrait: ['portrait', 'natural', 'warm'],
+  landscape: ['vivid', 'brilliant', 'natural'],
+  night: ['cool', 'film', 'bwContrast'],
+  snow: ['cool', 'natural', 'brilliant'],
+  sunset: ['warm', 'vivid', 'film'],
+  food: ['vivid', 'warm', 'natural'],
+  architecture: ['brilliant', 'bwContrast', 'natural'],
+  general: [],
+};
+
+/** "Original" stays first, then the recommended looks for the scene in their order, then the rest unchanged. */
+export function sortByScene<T extends { id: string }>(items: T[], scene: Scene | null | undefined): T[] {
+  const rec = RECOMMENDED_LOOKS[scene ?? 'general'];
+  const picked = rec.flatMap((id) => items.filter((i) => i.id === id));
+  return [...items.filter((i) => i.id === 'none'), ...picked, ...items.filter((i) => i.id !== 'none' && !rec.includes(i.id))];
+}

@@ -12,10 +12,12 @@ import { GlassBar } from '@/components/GlassBar';
 import { Icon } from '@/components/Icon';
 import { PressableScale } from '@/components/PressableScale';
 import { PhotoCell, GRID_COLUMNS, GRID_GAP } from '@/components/PhotoCell';
+import { PasteEditSheet } from '@/components/PasteEditSheet';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { formatDayHeading, formatNumber } from '@/design/format';
 import { color, motion, space, type } from '@/design/tokens';
 import { kickAnalysis, useCulling } from '@/features/culling/queue';
+import { useEditClipboard } from '@/features/editor/clipboard';
 import { applyPresetToMany, exportPhotos } from '@/features/export/export';
 import {
   addToAlbum, createAlbum, deletePhoto, filterCounts, listAlbums, listPhotos, listPresets,
@@ -73,6 +75,8 @@ export default function LibraryScreen() {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [pasting, setPasting] = useState(false);
+  const hasClip = useEditClipboard((s) => !!s.clip);
 
   useEffect(() => void kickAnalysis(), []); // backfill photos that were never analysed
 
@@ -343,12 +347,14 @@ export default function LibraryScreen() {
           </Text>
           <View style={styles.barActions}>
             <ActionButton icon="wand.and.stars" label={de.library.applyPreset} onPress={() => void onPreset()} disabled={!ids.length || busy} />
+            <ActionButton icon="doc.on.clipboard" label={de.library.pasteEdit} onPress={() => setPasting(true)} disabled={!ids.length || busy || !hasClip} />
             <ActionButton icon="square.and.arrow.up" label={de.library.export} onPress={() => void onExport()} disabled={!ids.length || busy} />
             <ActionButton icon="rectangle.stack.badge.plus" label={de.library.toAlbum} onPress={() => void onAlbum()} disabled={!ids.length || busy} />
             <ActionButton icon="trash" label={de.common.delete} onPress={onDelete} danger disabled={!ids.length || busy} />
           </View>
         </View>
       )}
+      <PasteEditSheet visible={pasting} ids={ids} onClose={() => setPasting(false)} onDone={stopSelecting} />
     </View>
   );
 }

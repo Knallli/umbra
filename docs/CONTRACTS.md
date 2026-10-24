@@ -51,7 +51,19 @@ export type Recipe = {
 ```
 
 Exports: `NEUTRAL_RECIPE`, `NEUTRAL_MASK`, `SLIDER_RANGE`, `SLIDER_KEYS`, `isNeutral(r)`, `mergeRecipe(base, partial)`, `clampRecipe(r)`.
-`clampRecipe` normalises `masks` (drops entries without id or positive prompt and duplicate ids, caps 8 masks / 12 prompts, clamps coordinates and sliders). `clampRecipe` clamps `lensBlur` (invalid focus = null; absent stays absent). A preset applies everything except `crop`, `masks` and `lensBlur` (specific to one photo); `isNeutral` is false while masks exist or `lensBlur.amount > 0`.
+`clampRecipe` normalises `masks` (drops entries without id or positive prompt and duplicate ids, caps 8 masks / 12 prompts, clamps coordinates and sliders). `clampRecipe` clamps `lensBlur` (invalid focus = null; absent stays absent). The recipe is unchanged by scene detection (ADR 0013). A preset applies everything except `crop`, `masks` and `lensBlur` (specific to one photo); `isNeutral` is false while masks exist or `lensBlur.amount > 0`.
+
+## 1b. Edit sync (`src/features/editor/sync.ts`, ADR 0013)
+
+In-memory clipboard (`useEditClipboard`): `EditClip = { recipe: Recipe; auto: Recipe }`, the copied edit and what `autoEnhance` measures on that same photo (patch merged onto neutral). The editor copies, the library selection pastes.
+
+```ts
+type SyncGroup = 'light' | 'color' | 'effects' | 'details' | 'curve' | 'hsl' | 'grading' | 'subject';
+syncRecipe(source, sourceAuto, target, targetAuto, groups: SyncGroup[], remeter: boolean): Recipe // pure
+```
+
+Groups: `light` = exposure, contrast, highlights, shadows, whites, blacks; `color` = temperature, tint, vibrance, saturation; `effects` = texture, clarity, dehaze, vignette, grain; `details` = sharpen, noise, colorNoise; `curve`, `hsl`, `grading`, `subject` as in the recipe. Unselected groups keep the target's values; `crop`, `masks` and `lensBlur` are never pasted.
+With `remeter`, the metered fields (exposure, contrast, highlights, shadows, whites, blacks, temperature, tint) become `targetAuto[f] + (source[f] - sourceAuto[f])` (the user's offset from auto), clamped to the slider ranges; all other fields are copied as is. `applyEditToMany` (`src/features/export/export.ts`) pastes sequentially through `saveEdit`, calls `autoEnhance` on each target when `remeter` is set, reports progress, can be cancelled between photos and collects errors per photo.
 
 ## 2. Native module `image-engine` (`modules/image-engine`)
 
@@ -66,7 +78,8 @@ type RenderOptions = {
   hdr?: boolean;                  // default false. HEIF only: also writes an ISO gain map (HDR); RAW sources only. JPEG, non-RAW sources and files without extra range stay SDR.
 };
 render(srcUri: string, recipe: Recipe | null, opts: RenderOptions): Promise<string>; // returns file:// uri
-autoEnhance(srcUri: string, opts?: { subject?: boolean }): Promise<Partial<Recipe>>; // never crop; subject only if opts.subject and a subject was found
+autoEnhance(srcUri: string, opts?: { subject?: boolean }): Promise<Partial<Recipe> & { scene?: Scene }>; // never crop; subject only if opts.subject and a subject was found
+// Scene = 'portrait' | 'landscape' | 'night' | 'snow' | 'sunset' | 'food' | 'architecture' | 'general'. `scene` is not a recipe field: callers split it off before merging the patch (ADR 0013).
 histogram(uri: string): Promise<Histogram>; // of an already rendered image (the editor preview)
 subjectMask(srcUri: string, opts?: { maxDimension?: number }): Promise<SubjectMask | null>; // null = no subject found
 
@@ -141,7 +154,7 @@ type PhotoMetadata = {
   Metadata (EXIF, GPS) is copied into the output, orientation reset to up.
 - HDR export (`hdr: true`, HEIF, RAW source): the recipe is rendered twice (decoder `extendedDynamicRangeAmount` 0 for the SDR base, 1 for the HDR image) and written with `CIContext.writeHEIFRepresentation(…, options: [.hdrImage: hdr])`, which stores an ISO gain map. See `docs/adr/0008-metal-preview-hdr-guided-filter.md`.
 - Subject masks: Vision `VNGenerateForegroundInstanceMaskRequest` (all instances), fallback person segmentation, then attention saliency. Cached per source in memory. The foreground request does not run in the simulator, so the simulator gets the fallbacks.
-- `autoEnhance` measures a linear proxy (≤ 512 px): exposure from log-average luminance toward 0.18 with a P99.5 highlight guard, whites/blacks from the P0.5/P99.5 points, contrast from the spread of log luminance, shadows/highlights from the mass below/above thresholds, white balance from shades-of-gray (p = 6) blended with the camera's as-shot value, vibrance toward a target mean chroma with skin-tone protection, mild dehaze when the dark channel is high. With `subject`, exposure is metered mostly on the subject and a mild `subject` adjustment (fg lift + clarity, bg slightly darker and less saturated) is returned. See `docs/adr/0007-raw-development.md`.
+- `autoEnhance` measures a linear proxy (≤ 512 px): exposure from log-average luminance toward 0.18 with a P99.5 highlight guard, whites/blacks from the P0.5/P99.5 points, contrast from the spread of log luminance, shadows/highlights from the mass below/above thresholds, white balance from shades-of-gray (p = 6) blended with the camera's as-shot value, vibrance toward a target mean chroma with skin-tone protection, mild dehaze when the dark channel is high. With `subject`, exposure is metered mostly on the subject and a mild `subject` adjustment (fg lift + clarity, bg slightly darker and less saturated) is returned. See `docs/adr/0007-raw-development.md`. The metering targets are tuned per detected scene (Vision classification, face coverage and luminance; `general` = the untuned values above), see `docs/adr/0013-scene-adaptive-auto-and-edit-sync.md`.
 - `analyze` runs on the engine's serial queue on a <= 1024 px decode (ImageIO thumbnail; RAW uses the embedded preview when it is >= 800 px, else a reduced-size decode). Each Vision step is independent; a failing one is listed in `failed` and never rejects the call. Only decode errors reject (`ERR_DECODE`). Sharpness is the share of gradient energy that an extra blur destroys, measured on the largest face (+20 %), else the attention-saliency box, else the central half, scaled so 0.3 and more = 1. See ADR 0009.
 - All work runs off the main thread. Errors reject with a code: `ERR_DECODE`, `ERR_ENCODE`, `ERR_IO`.
 

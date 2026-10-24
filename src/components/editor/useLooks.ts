@@ -1,6 +1,6 @@
 import * as Engine from 'image-engine';
 import { useEffect, useRef, useState } from 'react';
-import { BUILT_IN_LOOKS, lookTarget, presetTarget, recipeKey } from '@/features/editor/looks';
+import { BUILT_IN_LOOKS, lookTarget, presetTarget, recipeKey, sortByScene } from '@/features/editor/looks';
 import type { Recipe } from '@/features/editor/recipe';
 import { listPresets, type Preset } from '@/features/library/repo';
 import de from '@/i18n/de';
@@ -15,7 +15,7 @@ const THUMB = { maxDimension: 240, format: 'jpeg', quality: 0.7 } as const;
  * Thumbnails render one after another once `enabled`, against the recipe at that moment. They go stale when the base recipe
  * (minus the fields a look owns) changes, and are then re-rendered the next time the tool is opened.
  */
-export function useLooks(srcUri: string, enabled: boolean, base: Recipe) {
+export function useLooks(srcUri: string, enabled: boolean, base: Recipe, scene: Engine.Scene | null) {
   const [presets, setPresets] = useState<Preset[]>([]);
   const [rev, setRev] = useState(0);
   const thumbBase = useRef<Recipe | null>(null); // the recipe the thumbnails were rendered against
@@ -32,11 +32,11 @@ export function useLooks(srcUri: string, enabled: boolean, base: Recipe) {
     };
   }, [enabled, rev]);
 
-  const items: LookItem[] = [
+  const items: LookItem[] = sortByScene<LookItem>([
     { id: 'none', name: de.editor.looks.none, target: (b) => b },
     ...BUILT_IN_LOOKS.map((l) => ({ id: l.id, name: de.editor.looks.items[l.id as keyof typeof de.editor.looks.items], target: (b: Recipe) => lookTarget(b, l) })),
     ...presets.map((p) => ({ id: `preset:${p.id}`, name: p.name, saved: true, target: (b: Recipe) => presetTarget(b, p.recipe) })),
-  ];
+  ], scene);
 
   // What the thumbnails depend on: the photo's recipe without the fields looks overwrite anyway.
   const baseKey = recipeKey(lookTarget(base, { id: '', patch: {} }));

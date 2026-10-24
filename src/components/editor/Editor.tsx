@@ -27,8 +27,9 @@ import { TOOLBAR_H, ToolBar } from '@/components/editor/ToolBar';
 import { useLooks, type LookItem } from '@/components/editor/useLooks';
 import { color, motion, radius, space, type } from '@/design/tokens';
 import { historyReducer, initHistory } from '@/features/editor/history';
+import { useEditClipboard } from '@/features/editor/clipboard';
 import { blendRecipes, recipeKey, scaleAuto } from '@/features/editor/looks';
-import { isNeutral, NEUTRAL_RECIPE, type Aspect, type Recipe } from '@/features/editor/recipe';
+import { isNeutral, mergeRecipe, NEUTRAL_RECIPE, type Aspect, type Recipe } from '@/features/editor/recipe';
 import { toolReset, toolTouched, type Tool } from '@/features/editor/tools';
 import { saveEdit } from '@/features/export/export';
 import { createPreset } from '@/features/library/repo';
@@ -142,7 +143,17 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
   const [autoSubject, setAutoSubject] = useState(false);
   const [autoNothing, setAutoNothing] = useState(false);
   const [auto, setAuto] = useState<(AutoState & { key: string }) | null>(null);
-  const autoPatches = useRef(new Map<boolean, Partial<Recipe>>());
+  const [scene, setScene] = useState<Engine.Scene | null>(null);
+  const autoResults = useRef(new Map<boolean, Awaited<ReturnType<typeof Engine.autoEnhance>>>());
+  const measure = async (subject: boolean) => {
+    let r = autoResults.current.get(subject);
+    if (!r) {
+      r = await Engine.autoEnhance(srcUri, { subject });
+      autoResults.current.set(subject, r);
+    }
+    const { scene: found, ...patch } = r; // scene is not a recipe field
+    return { patch, scene: found ?? null };
+  };
   const autoActive = auto && recipeKey(recipe) === auto.key ? auto : null;
 
   const reveal = (from: Recipe, to: Recipe) =>
@@ -172,11 +183,8 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
     setAutoBusy(true);
     setAutoNothing(false);
     try {
-      let patch = autoPatches.current.get(autoSubject);
-      if (!patch) {
-        patch = await Engine.autoEnhance(srcUri, { subject: autoSubject });
-        autoPatches.current.set(autoSubject, patch);
-      }
+      const { patch, scene: found } = await measure(autoSubject);
+      setScene(found);
       const base = autoActive?.base ?? recipe;
       const strength = autoActive?.strength ?? 100;
       const target = scaleAuto(base, patch, strength / 100);
@@ -204,7 +212,10 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
   // Looks: blend from the recipe before the look to the look; picking another look starts from the same base again.
   const [look, setLook] = useState<LookState | null>(null);
   const lookActive = look && recipeKey(recipe) === look.key ? look : null;
-  const { items, thumbs, reload } = useLooks(srcUri, tool === 'looks', lookActive?.base ?? recipe);
+  const { items, thumbs, reload } = useLooks(srcUri, tool === 'looks', lookActive?.base ?? recipe, scene);
+  useEffect(() => {
+    if (tool === 'looks' && !scene) void measure(false).then((r) => mounted.current && setScene(r.scene)).catch(() => undefined);
+  }, [tool]); // eslint-disable-line react-hooks/exhaustive-deps -- scene detection only matters for the recommendation order
   const pickLook = (item: LookItem) => {
     const base = lookActive?.base ?? recipe;
     const target = item.target(base);
@@ -217,6 +228,18 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
     const next = blendRecipes(lookActive.base, lookActive.target, v / 100);
     dispatch({ type: 'patch', patch: next, commit });
     setLook({ ...lookActive, amount: v, key: recipeKey(next) });
+  };
+
+  const copyEdit = async () => {
+    try {
+      const { patch } = await measure(false);
+      useEditClipboard.setState({ clip: { recipe, auto: mergeRecipe(NEUTRAL_RECIPE, patch) } });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Alert.alert(de.editor.copyEdit, de.editor.copiedEdit);
+    } catch {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert(de.common.error, de.editor.autoFailed);
+    }
   };
 
   const resetTool = () => {
@@ -269,6 +292,7 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
         <GlassBar>
           <IconButton name="arrow.uturn.backward" label={de.editor.undo} disabled={!history.past.length && !history.pending} onPress={() => dispatch({ type: 'undo' })} />
           <IconButton name="arrow.uturn.forward" label={de.editor.redo} disabled={!history.future.length} onPress={() => dispatch({ type: 'redo' })} />
+          <IconButton testID="editor-copy" name="doc.on.doc" label={de.editor.copyEdit} onPress={() => void copyEdit()} />
         </GlassBar>
         <PrimaryButton testID="editor-done" label={de.common.done} onPress={() => void finish()} busy={saving} />
       </View>
@@ -435,6 +459,7 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
                 busy={autoBusy}
                 state={autoActive}
                 recipe={recipe}
+                scene={scene}
                 subject={autoSubject}
                 nothing={autoNothing}
                 onSubject={(v) => {
@@ -468,6 +493,7 @@ export function Editor({ cover, srcUri }: { cover: Photo; srcUri: string }) {
               <LooksPanel
                 items={items}
                 thumbs={thumbs}
+                scene={scene}
                 selectedId={lookActive?.id ?? null}
                 amount={lookActive?.amount ?? 100}
                 onPick={pickLook}

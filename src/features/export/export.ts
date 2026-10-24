@@ -1,7 +1,8 @@
 import { File } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as Engine from 'image-engine';
-import { applyPreset, isNeutral, NEUTRAL_RECIPE, type Recipe } from '@/features/editor/recipe';
+import { applyPreset, isNeutral, mergeRecipe, NEUTRAL_RECIPE, type Recipe } from '@/features/editor/recipe';
+import { syncRecipe, type EditClip, type SyncGroup } from '@/features/editor/sync';
 import { ensureOriginal, pin, unpin } from '@/features/immich/offload';
 import { enqueue, kickQueue } from '@/features/immich/queue';
 import { getPair, getPhoto, getPreset, patchPhoto, saveRecipe } from '@/features/library/repo';
@@ -133,4 +134,35 @@ export async function applyPresetToMany(ids: string[], presetId: string) {
     }
   }
   return { failed };
+}
+
+/**
+ * Pastes a copied edit (ADR 0013) onto each photo and saves it. Sequential; `signal.cancelled` stops before the next photo.
+ * With `remeter`, every target is metered with autoEnhance first. Failures are collected per photo.
+ */
+export async function applyEditToMany(
+  ids: string[], clip: EditClip, groups: SyncGroup[], remeter: boolean,
+  opts: { onProgress?: (done: number) => void; signal?: { cancelled: boolean } } = {},
+) {
+  const failed: { photoId: string; error: string }[] = [];
+  let done = 0;
+  for (const [i, id] of ids.entries()) {
+    if (opts.signal?.cancelled) break;
+    try {
+      const p = await getPhoto(id);
+      const pair = await getPair(id);
+      if (!p || !pair) throw new Error('Photo not found');
+      let targetAuto = NEUTRAL_RECIPE;
+      if (remeter) {
+        const { scene, ...patch } = await Engine.autoEnhance(await ensureOriginal((pair.raw ?? pair.cover).id)); // scene is not a recipe field
+        targetAuto = mergeRecipe(NEUTRAL_RECIPE, patch);
+      }
+      await saveEdit(id, syncRecipe(clip.recipe, clip.auto, p.recipe ?? NEUTRAL_RECIPE, targetAuto, groups, remeter));
+      done++;
+    } catch (e) {
+      failed.push({ photoId: id, error: msg(e) });
+    }
+    opts.onProgress?.(i + 1);
+  }
+  return { done, failed, cancelled: !!opts.signal?.cancelled };
 }
