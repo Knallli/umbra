@@ -26,7 +26,7 @@ enum AutoEnhance {
     case "snow": t.key = 0.30; t.wbK = 1.2; t.wbDead = 6; t.dehaze = 0...0
     case "sunset": t.wbK = 0.3; t.wbDead = 40; t.vibrance = 10; t.vibranceMax = 50
     case "landscape": t.vibrance = 8; t.clarity = 8; t.dehaze = 5...20
-    case "portrait": t.contrast = 0.5; t.warm = 4; t.faceCap = 15
+    case "portrait": t.contrast = 0.5; t.wbK = 0.5; t.warm = 4; t.faceCap = 15
     case "food": t.warm = 4; t.saturation = 6; t.vibrance = 6
     case "architecture": t.clarity = 8; t.wbDead = 8
     default: break
@@ -128,6 +128,11 @@ enum AutoEnhance {
       for i in 0..<n where lum[i] > 0.01 {
         let c = (0..<3).map { Double(p.rgba[i * 4 + $0]) }
         if c.max()! > 0.98 { continue }
+        // a large face dominates the mean: skin is not a gray reference
+        if faceArea >= 0.03 {
+          let (ch, hue) = labChroma(c[0], c[1], c[2])
+          if hue >= 20 && hue <= 50 && ch > 10 { continue }
+        }
         for k in 0..<3 { acc[k] += pow(max(c[k], 1e-6), 6) }
         cnt += 1
       }
@@ -140,7 +145,8 @@ enum AutoEnhance {
         let lim = p.isRaw ? 25.0 : 35.0
         set("temperature", (t.magnitude > tu.wbDead ? (t.magnitude - tu.wbDead) * (t < 0 ? -1 : 1) : 0) + tu.warm, -lim, lim)
         // RAW tint is scaled by Source.rawTintScale in the decoder: same result in decoder units as before
-        set("tint", gm / 0.2 * 100 * (p.isRaw ? k / Source.rawTintScale : k), -40, 40)
+        let g = gm / 0.2 * 100 * (p.isRaw ? k / Source.rawTintScale : k)
+        set("tint", g.magnitude > 8 ? (g.magnitude - 8) * (g < 0 ? -1 : 1) : 0, -20, 20)
       }
 
       // vibrance toward mean CIELAB chroma 30, skin hues count half

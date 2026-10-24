@@ -29,9 +29,11 @@ Status: accepted, 2026-10-24 (extends 0007)
   | snow | key 0.30, white balance x1.2 with deadzone 6 (toward neutral), no dehaze (snow has a bright dark channel) |
   | sunset | white balance x0.3 with deadzone 40 (keeps the warmth), vibrance +10 (cap 50) |
   | landscape | vibrance +8, clarity +8, dehaze 5..20 |
-  | portrait | contrast x0.5, temperature +4, vibrance cap with a face 15 (was 25) |
+  | portrait | contrast x0.5, white balance x0.5, temperature +4, vibrance cap with a face 15 (was 25) |
   | food | temperature +4, saturation +6, vibrance +6 |
   | architecture | clarity +8, deadzone 8 (neutral white balance) |
+
+  Tint on every scene: deadzone 8, cap +-20. With a face of >= 3 % of the frame, skin-hue pixels are left out of the shades-of-gray estimate (skin is not gray and dominates the mean).
 - **UI.** The Auto panel shows "Erkannt: <Szene>". The Looks strip puts 2 to 3 looks recommended for the scene first, tagged "Empfohlen" (`RECOMMENDED_LOOKS` in `looks.ts`).
 - **Edit sync.** The editor copies the current recipe plus the auto result of that photo; the library selection pastes with a sheet of groups (CONTRACTS section 1b). With "re-meter", metered fields keep the user's offset from auto: `target = targetAuto + (source - sourceAuto)`. Crop, masks and lens blur are never pasted. Sequential through `saveEdit` with progress and cancel.
 
